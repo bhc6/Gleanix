@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gleanix — AI 导师学术情报聚合系统</title>
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+    <!-- Style -->
+    <link rel="stylesheet" href="style.css">
+    <!-- FontAwesome for Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+</head>
+<body>
+    <div class="app-container">
+        <!-- Sidebar / Navigation -->
+        <aside class="sidebar">
+            <div class="logo">
+                <i class="fa-solid fa-brain-circuit logo-icon"></i>
+                <span class="logo-text">Gleanix</span>
+            </div>
+            <nav class="nav-menu">
+                <a href="#" class="nav-item active" id="btn-dashboard">
+                    <i class="fa-solid fa-chart-line"></i>
+                    <span>控制台</span>
+                </a>
+                <a href="#" class="nav-item" id="btn-export-all">
+                    <i class="fa-solid fa-file-export"></i>
+                    <span>导出数据</span>
+                </a>
+            </nav>
+            <div class="sidebar-footer">
+                <div class="system-status">
+                    <div class="status-indicator online"></div>
+                    <span>数据源: 本地数据库</span>
+                </div>
+            </div>
+        </aside>
+
+        <!-- Main Content -->
+        <main class="main-content">
+            <!-- Header -->
+            <header class="main-header">
+                <div class="header-title">
+                    <h1>AI 导师学术画像分析</h1>
+                    <p class="subtitle">清华、北大、国科大、北邮人工智能及相关方向导师情报采集</p>
+                </div>
+                <div class="user-profile">
+                    <span class="badge badge-primary">个人分析专版</span>
+                </div>
+            </header>
+
+            <!-- Stats Bar -->
+            <section class="stats-container" id="stats-summary">
+                <div class="stat-card">
+                    <div class="stat-icon"><i class="fa-solid fa-user-tie"></i></div>
+                    <div class="stat-info">
+                        <h3>总导师数</h3>
+                        <p class="stat-value" id="stat-total-professors">-</p>
+                    </div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-icon"><i class="fa-solid fa-graduation-cap"></i></div>
+                    <div class="stat-info">
+                        <h3>覆盖院校</h3>
+                        <p class="stat-value" id="stat-total-universities">4</p>
+                    </div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-icon"><i class="fa-solid fa-chart-simple"></i></div>
+                    <div class="stat-info">
+                        <h3>平均 h-index</h3>
+                        <p class="stat-value" id="stat-avg-hindex">-</p>
+                    </div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-icon"><i class="fa-solid fa-fire"></i></div>
+                    <div class="stat-info">
+                        <h3>高相关导师</h3>
+                        <p class="stat-value" id="stat-high-relevance">-</p>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Filter Controls -->
+            <section class="filter-section card-glass">
+                <div class="search-bar-container">
+                    <i class="fa-solid fa-magnifying-glass search-icon"></i>
+                    <input type="text" id="search-input" placeholder="搜索导师姓名、研究领域、论文关键字...">
+                </div>
+                
+                <div class="filters-row">
+                    <!-- University Filter -->
+                    <div class="filter-group">
+                        <label>目标院校</label>
+                        <div class="filter-chips" id="filter-university">
+                            <button class="chip active" data-value="all">全部</button>
+                            <button class="chip" data-value="清华大学">清华大学</button>
+                            <button class="chip" data-value="北京大学">北京大学</button>
+                            <button class="chip" data-value="中国科学院大学">中国科学院大学</button>
+                            <button class="chip" data-value="北京邮电大学">北京邮电大学</button>
+                        </div>
+                    </div>
+
+                    <!-- AI Relevance Filter -->
+                    <div class="filter-group">
+                        <label>AI 相关度</label>
+                        <div class="filter-chips" id="filter-relevance">
+                            <button class="chip active" data-value="all">全部</button>
+                            <button class="chip" data-value="high">高相关 (&gt;75)</button>
+                            <button class="chip" data-value="med">中相关 (40-75)</button>
+                            <button class="chip" data-value="low">低相关 (&lt;40)</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="filters-actions">
+                    <div class="view-toggles">
+                        <button class="btn-toggle active" id="view-grid" title="网格视图">
+                            <i class="fa-solid fa-grid-2"></i> 网格
+                        </button>
+                        <button class="btn-toggle" id="view-table" title="列表视图">
+                            <i class="fa-solid fa-list"></i> 表格
+                        </button>
+                    </div>
+                    <div class="sort-container">
+                        <label for="sort-select">排序</label>
+                        <select id="sort-select">
+                            <option value="relevance_desc">AI 相关度 (从高到低)</option>
+                            <option value="hindex_desc">h-index (从高到低)</option>
+                            <option value="citations_desc">总引用数 (从高到低)</option>
+                            <option value="name_asc">姓名 (A-Z)</option>
+                        </select>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Results Container -->
+            <section class="results-section">
+                <!-- Grid View -->
+                <div class="grid-view" id="professors-grid"></div>
+
+                <!-- Table View -->
+                <div class="table-view hidden" id="professors-table-container">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>姓名</th>
+                                <th>学校 / 院系</th>
+                                <th>职称</th>
+                                <th>AI 相关度</th>
+                                <th>h-index</th>
+                                <th>总引用数</th>
+                                <th>研究方向</th>
+                                <th>操作</th>
+                            </tr>
+                        </thead>
+                        <tbody id="professors-table-body"></tbody>
+                    </table>
+                </div>
+            </section>
+        </main>
+
+        <!-- Right Slide-in Detail Panel -->
+        <aside class="detail-panel" id="detail-panel">
+            <div class="panel-header">
+                <button class="btn-close-panel" id="btn-close-panel">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+                <h2>导师画像详情</h2>
+            </div>
+            <div class="panel-body" id="detail-panel-body">
+                <!-- Dynamic Content Loads Here -->
+            </div>
+        </aside>
+    </div>
+
+    <!-- Script -->
+    <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+# Gleanix - AI Graduate Advisor Intelligence System
+# Core
+requests>=2.31.0
+beautifulsoup4>=4.12.0
+lxml>=5.0.0
+
+# Browser automation (for JS-rendered pages)
+playwright>=1.40.0
+
+# Academic APIs
+pyalex>=0.13
+
+# Anti-bot
+fake-useragent>=1.4.0
+curl_cffi>=0.7.0
+
+# CLI & Display
+rich>=13.0.0
+click>=8.1.0
+
+# Async
+aiohttp>=3.9.0
+
+# Data export
+openpyxl>=3.1.0
