@@ -1,228 +1,121 @@
 # -*- coding: utf-8 -*-
 """
-Gleanix - Global Configuration
+Gleanix - Global Configuration (Deep Search 7.0)
+
+All tunables live here. Secrets come from .env / environment variables.
 """
 import os
 from pathlib import Path
+from dotenv import load_dotenv
+
+PROJECT_ROOT = Path(__file__).parent.resolve()
+load_dotenv(PROJECT_ROOT / ".env")
 
 # ============================================================
 # Paths
 # ============================================================
-PROJECT_ROOT = Path(__file__).parent.resolve()
 DATA_DIR = PROJECT_ROOT / "data"
-DASHBOARD_DIR = PROJECT_ROOT / "dashboard"
-DB_PATH = DATA_DIR / "gleanix.db"
-JSON_OUTPUT = DATA_DIR / "professors.json"
-CSV_OUTPUT = DATA_DIR / "professors.csv"
+WORKSPACES_DIR = PROJECT_ROOT / "workspaces"
+DB_PATH = DATA_DIR / "deep_search.db"
 
-# Ensure data directory exists
 DATA_DIR.mkdir(exist_ok=True)
+WORKSPACES_DIR.mkdir(exist_ok=True)
 
 # ============================================================
-# API Keys
+# LLM (OpenRouter-compatible; base URL is honored everywhere)
 # ============================================================
-BRAVE_SEARCH_API_KEY = os.environ.get(
-    "BRAVE_SEARCH_API_KEY",
-    "BSAVZKmtU5fyuD6C0AR2gHnCXkw1KGD"
-)
+LLM_API_KEY = os.environ.get("LLM_API_KEY", "")
+LLM_API_BASE = os.environ.get("LLM_API_BASE", "https://openrouter.ai/api/v1")
+
+# Orchestration-level reasoning (planning, synthesis, QA)
+LLM_MODEL = os.environ.get("LLM_MODEL", "deepseek/deepseek-v4-pro")
+# Research subagents (cheap, high-volume tool calling)
+LLM_RESEARCH_MODEL = os.environ.get("LLM_RESEARCH_MODEL", "deepseek/deepseek-chat")
+# Fallback when the primary model keeps failing
+LLM_FALLBACK_MODEL = os.environ.get("LLM_FALLBACK_MODEL", "deepseek/deepseek-chat")
+# Vision model for chart/diagram/screenshot analysis (DeepSeek has no vision;
+# pick any vision-capable model on your gateway)
+VISION_MODEL = os.environ.get("VISION_MODEL", "google/gemini-2.5-flash")
+VISION_MAX_TOKENS = 1500
+
+LLM_TIMEOUT = 180            # seconds per LLM HTTP call
+LLM_MAX_ATTEMPTS = 5         # retries per LLM call (with backoff)
+LLM_CONCURRENCY = 8          # max simultaneous in-flight LLM calls
 
 # ============================================================
-# HTTP Settings
+# Cost guardrails
 # ============================================================
-REQUEST_DELAY_MIN = 1.0       # Minimum delay between requests (seconds)
-REQUEST_DELAY_MAX = 3.0       # Maximum delay between requests (seconds)
-REQUEST_TIMEOUT = 15           # HTTP timeout (seconds)
-MAX_RETRIES = 3                # Max retry attempts for failed requests
-USER_AGENT_ROTATE = True       # Rotate User-Agent headers
+# Hard cap on total tokens per run (prompt + completion, all calls).
+TOKEN_BUDGET = int(os.environ.get("GLEANIX_TOKEN_BUDGET", 1_500_000))
+# The director loop may spend up to this fraction of the budget; the rest is
+# reserved so the challenge round and final delivery can always finish.
+LOOP_BUDGET_FRACTION = 0.85
+
+MAX_TURNS_PER_TASK = 12      # ReAct turns per research subagent task
 
 # ============================================================
-# Scholar API Settings
+# Director loop (Investigation Loop Engine)
 # ============================================================
-OPENALEX_EMAIL = "gleanix@example.com"  # For OpenAlex polite pool
-SEMANTIC_SCHOLAR_DELAY = 3.5           # ~100 req / 5 min
-SCHOLAR_RECENT_YEARS = 5               # Fetch papers from last N years
-SCHOLAR_MAX_PAPERS = 20                # Max recent papers to fetch per professor
+DIRECTOR_MAX_TURNS = 40      # director decision turns before forced delivery
+DIRECTOR_EXTRA_TURNS = 8     # extra turns granted per challenge round
+INVESTIGATE_MAX_PARALLEL = 6 # max parallel researchers per investigate() call
+# Hard wall-clock cap per researcher task. investigate() waits for its whole
+# batch, so ONE stuck researcher (slow site, retry loops) would otherwise stall
+# the director's main line indefinitely — adaptivity depends on waves ending.
+RESEARCH_TASK_TIMEOUT = 600  # seconds
+CHALLENGE_ROUNDS = 1         # adversarial audit rounds on the deliverable
+CALC_TIMEOUT = 60            # seconds per calculate() python execution
+
+# Context hygiene: the director's main-line context is the most expensive
+# asset in the system. Old tool observations get compacted to stubs once the
+# transcript exceeds the soft limit — full text always survives in SQLite.
+DIRECTOR_CONTEXT_SOFT_CHARS = 150_000  # ~50k tokens transcript budget
+DIRECTOR_KEEP_RECENT_MSGS = 12         # never compact the newest N messages
+INVESTIGATE_OBS_CHARS = 4000           # findings chars per question entering director context
+# North-star staleness: if this many new evidence rows accumulate since the
+# running answer/map was last updated, the state board shows a passive nudge to
+# re-check update_answer (never blocks the loop).
+NORTH_STAR_STALE_EVIDENCE = 8
+# North-star MAINTAINER (⑦ metacognitive governor): a cheap, gated, escalating
+# background refresh that keeps the thesis from silently going stale WITHOUT the
+# Director having to remember. Runs on the cheap research model over a compact
+# ledger digest in a disposable context (never pollutes the main line), and only
+# when the north star is stale. Escalation:
+#   stale >= 1× NORTH_STAR_STALE_EVIDENCE -> PROPOSE (nudge; Director owns write)
+#   stale >= 2× NORTH_STAR_STALE_EVIDENCE -> AUTO refresh (source=auto, override-able)
+NORTH_STAR_MAINTAIN = True
+NORTH_STAR_MAINTAIN_EVERY_TURNS = 3   # rate limit: at most one maintainer pass per N turns
 
 # ============================================================
-# Brave Search Settings
+# MCP tool sources (optional)
 # ============================================================
+# If mcp_servers.json exists, every tool exposed by the listed MCP servers is
+# loaded into the research tool registry (namespaced as <server>__<tool>).
+MCP_SERVERS_FILE = PROJECT_ROOT / "mcp_servers.json"
+MCP_CALL_TIMEOUT = 120       # seconds per MCP tool call
+
+# ============================================================
+# Web search (Brave)
+# ============================================================
+BRAVE_SEARCH_API_KEY = os.environ.get("BRAVE_SEARCH_API_KEY")
 BRAVE_SEARCH_ENDPOINT = "https://api.search.brave.com/res/v1/web/search"
-BRAVE_SEARCH_DELAY = 1.0  # Delay between Brave API calls
-BRAVE_RESULTS_PER_QUERY = 10
+BRAVE_SEARCH_DELAY = 1.05    # min seconds between Brave calls (free-tier 1 req/s)
+BRAVE_RESULTS_PER_QUERY = 6
 
 # ============================================================
-# AI Relevance Keywords (Tiered)
+# Headless Chromium (Playwright) — first-hand JS-rendered content
 # ============================================================
-AI_KEYWORDS_HIGH = [
-    # Chinese
-    "人工智能", "机器学习", "深度学习", "神经网络", "大语言模型", "大模型",
-    "计算机视觉", "自然语言处理", "强化学习", "生成式AI", "生成式人工智能",
-    "多模态", "预训练模型", "基础模型", "对话系统", "智能体", "AI Agent",
-    "扩散模型", "图神经网络", "联邦学习", "自监督学习", "表示学习",
-    "具身智能", "世界模型", "视觉语言模型", "文本生成", "图像生成",
-    # English
-    "artificial intelligence", "machine learning", "deep learning",
-    "neural network", "large language model", "LLM", "GPT", "transformer",
-    "computer vision", "natural language processing", "NLP",
-    "reinforcement learning", "generative AI", "diffusion model",
-    "multimodal", "foundation model", "self-supervised learning",
-    "graph neural network", "GNN", "federated learning",
-    "representation learning", "embodied AI", "world model",
-    "vision-language model", "VLM", "RLHF", "alignment",
-]
-
-AI_KEYWORDS_MED = [
-    # Chinese
-    "数据挖掘", "知识图谱", "推荐系统", "语音识别", "语音合成",
-    "图像处理", "图像分割", "目标检测", "模式识别", "智能系统",
-    "机器人学", "自动驾驶", "智能控制", "人机交互", "情感计算",
-    "医学影像", "生物信息", "智能优化", "进化计算", "群体智能",
-    "对抗学习", "迁移学习", "元学习", "小样本学习", "因果推理",
-    "可解释AI", "AI安全", "可信AI", "智能教育", "智慧医疗",
-    # English
-    "data mining", "knowledge graph", "recommender system",
-    "speech recognition", "object detection", "image segmentation",
-    "pattern recognition", "robotics", "autonomous driving",
-    "human-computer interaction", "HCI", "affective computing",
-    "medical imaging", "bioinformatics", "transfer learning",
-    "meta-learning", "few-shot learning", "causal inference",
-    "explainable AI", "XAI", "AI safety", "trustworthy AI",
-    "adversarial learning", "evolutionary computation",
-]
-
-AI_KEYWORDS_LOW = [
-    # Chinese
-    "优化算法", "统计学习", "信号处理", "控制理论", "信息论",
-    "运筹学", "博弈论", "复杂网络", "社交网络", "信息检索",
-    "软件工程", "分布式系统", "高性能计算", "并行计算",
-    "网络安全", "密码学", "区块链", "物联网", "边缘计算",
-    "云计算", "数据库", "计算机图形学", "可视化",
-    # English
-    "optimization", "statistical learning", "signal processing",
-    "control theory", "information theory", "operations research",
-    "game theory", "complex network", "information retrieval",
-    "software engineering", "distributed systems", "HPC",
-    "cybersecurity", "cryptography", "blockchain", "IoT",
-    "edge computing", "cloud computing", "database",
-    "computer graphics", "visualization",
-]
+BROWSER_ENABLED = True       # auto-fallback to Chromium when plain fetch sees nothing
+BROWSER_CONCURRENCY = 3      # simultaneous Chromium page loads
+BROWSER_TIMEOUT = 30         # seconds per page navigation
+BROWSER_SETTLE_MS = 2500     # extra wait for SPA hydration after DOMContentLoaded
 
 # ============================================================
-# Target Universities & Departments
+# Anti-bot / high-yield fetching (see agent/net.py)
+# Goal: overcome anti-bot walls to get real, high-quality data. Everything here
+# is env-driven and degrades gracefully — with nothing set, fetching still works
+# (just rotating headers + polite pacing, no proxy/unblocker).
 # ============================================================
-TARGETS = {
-    "tsinghua": {
-        "name": "清华大学",
-        "name_en": "Tsinghua University",
-        "departments": [
-            {
-                "name": "计算机科学与技术系",
-                "url": "https://www.cs.tsinghua.edu.cn",
-                "faculty_url": "https://www.cs.tsinghua.edu.cn/szzk/jzgml.htm",
-            },
-            {
-                "name": "自动化系",
-                "url": "https://www.au.tsinghua.edu.cn",
-                "faculty_url": "https://www.au.tsinghua.edu.cn/szdw/jsdw.htm",
-            },
-            {
-                "name": "电子工程系",
-                "url": "https://www.ee.tsinghua.edu.cn",
-                "faculty_url": "https://www.ee.tsinghua.edu.cn",  # Navigate from homepage
-            },
-            {
-                "name": "交叉信息研究院",
-                "url": "https://iiis.tsinghua.edu.cn",
-                "faculty_url": "https://iiis.tsinghua.edu.cn/list-renyuanduiwu.html",
-            },
-            {
-                "name": "人工智能学院",
-                "url": "https://ai.tsinghua.edu.cn",
-                "faculty_url": "https://ai.tsinghua.edu.cn",  # Newer site
-            },
-            {
-                "name": "软件学院",
-                "url": "https://www.thss.tsinghua.edu.cn",
-                "faculty_url": "https://www.thss.tsinghua.edu.cn/szdw/jsml.htm",
-            },
-            {
-                "name": "数学科学系",
-                "url": "https://math.tsinghua.edu.cn",
-                "faculty_url": "https://math.tsinghua.edu.cn/szdw/js.htm",
-            },
-        ],
-    },
-    "pku": {
-        "name": "北京大学",
-        "name_en": "Peking University",
-        "departments": [
-            {
-                "name": "计算机学院",
-                "url": "https://cs.pku.edu.cn",
-                "faculty_url": "https://cs.pku.edu.cn/szdw/jyxll/amz/ALL.htm",
-            },
-            {
-                "name": "智能学院",
-                "url": "https://www.cis.pku.edu.cn",
-                "faculty_url": "https://www.cis.pku.edu.cn/szdw/zzjs.htm",
-            },
-            {
-                "name": "人工智能研究院",
-                "url": "https://www.ai.pku.edu.cn",
-                "faculty_url": "https://www.ai.pku.edu.cn",
-            },
-            {
-                "name": "数学科学学院",
-                "url": "https://www.math.pku.edu.cn",
-                "faculty_url": "https://www.math.pku.edu.cn",
-            },
-        ],
-    },
-    "ucas": {
-        "name": "中国科学院大学",
-        "name_en": "UCAS / CAS",
-        "departments": [
-            {
-                "name": "计算技术研究所",
-                "url": "https://www.ict.ac.cn",
-                "faculty_url": "https://www.ict.ac.cn/xkdw/kyry/",
-            },
-            {
-                "name": "自动化研究所",
-                "url": "https://www.ia.cas.cn",
-                "faculty_url": "https://www.ia.cas.cn/rcdw/yjry_zghjgc/",
-            },
-            {
-                "name": "人工智能学院",
-                "url": "https://ai.ucas.ac.cn",
-                "faculty_url": "https://ai.ucas.ac.cn",
-            },
-            {
-                "name": "信息工程研究所",
-                "url": "http://www.iie.cas.cn",
-                "faculty_url": "http://www.iie.cas.cn/yjsjy_101173/dsyd/",
-            },
-        ],
-    },
-    "bupt": {
-        "name": "北京邮电大学",
-        "name_en": "BUPT",
-        "departments": [
-            {
-                "name": "计算机学院",
-                "url": "https://scs.bupt.edu.cn",
-                "faculty_url": "https://scs.bupt.edu.cn/szdw/jsml.htm",
-            },
-            {
-                "name": "人工智能学院",
-                "url": "https://ai.bupt.edu.cn",
-                "faculty_url": "https://ai.bupt.edu.cn/szdw/szyl.htm",
-            },
-            {
-                "name": "信息与通信工程学院",
-                "url": "https://sice.bupt.edu.cn",
-                "faculty_url": "https://sice.bupt.edu.cn",
-            },
-        ],
-    },
-}
+# Rotate desktop User-Agents on the plain-HTTP and Chromium tiers.
+UA_ROTATION = True
+# Apply playwright-stealth to the Chromium tier (masks he
