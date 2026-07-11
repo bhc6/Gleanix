@@ -330,4 +330,11 @@ def start_board(db_path=None, port: int = None, daemon: bool = True) -> str:
         t = threading.Thread(target=server.serve_forever, daemon=True)
         t.start()
         url = f"http://127.0.0.1:{p}"
-        if not d
+        if not daemon:
+            print(f"Gleanix board: {url}  (Ctrl+C to stop)")
+            try:
+                t.join()
+            except KeyboardInterrupt:
+                server.shutdown()
+        return url
+    raise OSError(f"No free port in {base_port}..{base_port + 9}: {last_err}")

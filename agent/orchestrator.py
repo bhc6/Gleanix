@@ -38,13 +38,18 @@ def _progress(text: str, emoji: str = ">>>"):
 
 
 async def run_deep_search(objective: str = "", resume_run_id: str = None,
-                          token_budget: int = None, brief: dict = None) -> str:
+                          token_budget: int = None, brief: dict = None,
+                          mode: str = None) -> str:
     """Run (or resume) an investigation. Returns the deliverable markdown.
 
     `brief` (optional) comes from the pre-investigation interview:
     {objective, background, constraints, seed_hypotheses:[{statement, axis}]}.
     Background/constraints are woven into the objective; seed hypotheses are
     entered into the ledger as user priors TO BE TESTED, not confirmed.
+
+    `mode` (optional) forces the investigation mode ('targeted'|'exploratory').
+    Precedence for a new run: explicit `mode` arg > brief's classification >
+    'targeted'. Ignored on resume (the stored mode stands).
     """
     if brief and not resume_run_id:
         objective = brief.get("objective") or objective
@@ -79,8 +84,12 @@ async def run_deep_search(objective: str = "", resume_run_id: str = None,
     else:
         if not objective.strip():
             raise ValueError("Objective must not be empty.")
-        run_id = store.create_run(objective, mode=(brief or {}).get("mode", "targeted"))
+        # Mode precedence: explicit arg (--mode) > interview brief's classification
+        # > default targeted. store.create_run validates the enum (bad value → targeted).
+        resolved_mode = mode or (brief or {}).get("mode", "targeted")
+        run_id = store.create_run(objective, mode=resolved_mode)
         _banner(f"NEW INVESTIGATION {run_id}", "[Start]")
+        _progress(f"Investigation mode: {resolved_mode}", "[OK]")
         # Seed the hypothesis ledger with the user's priors (from the interview).
         for h in (brief or {}).get("seed_hypotheses") or []:
             hid = store.upsert_hypothesis(
@@ -158,4 +167,6 @@ async def run_deep_search(objective: str = "", resume_run_id: str = None,
         elapsed = time.time() - total_start
         _banner(f"INVESTIGATION {run_id} FINISHED - {elapsed:.0f}s ({elapsed / 60:.1f} min), "
                 f"tokens used: {budget.used:,}", "[Done]")
-  
+        store.close()
+
+    return deliverable

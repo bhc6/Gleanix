@@ -93,3 +93,107 @@ def _probe_stealth():
     except Exception:
         pass
     try:
+        # v1.x API.
+        from playwright_stealth import stealth_async as _sa
+
+        async def _apply(pg):
+            await _sa(pg)
+        return _apply
+    except Exception:
+        return None
+
+
+async def _apply_stealth(page):
+    """Apply playwright-stealth (v1 or v2) if installed; otherwise fall back to
+    a minimal built-in init script so we degrade gracefully."""
+    global _stealth_apply, _stealth_probed
+    if not _stealth_probed:
+        _stealth_probed = True
+        _stealth_apply = _probe_stealth()
+    try:
+        if _stealth_apply is not None:
+            await _stealth_apply(page)
+        else:
+            await page.add_init_script(_STEALTH_JS)
+    except Exception:
+        # Any stealth-lib hiccup → our own shim, never crash the render.
+        try:
+            await page.add_init_script(_STEALTH_JS)
+        except Exception:
+            pass
+
+
+async def render_page(url: str, max_chars: int = None) -> str:
+    """Render a URL in headless Chromium and return the visible text."""
+    max_chars = max_chars or config.FETCH_MAX_CHARS
+    try:
+        browser = await _ensure_browser()
+    except ImportError:
+        return ("[ERROR] Playwright is not installed. Run: "
+                "pip install playwright && playwright install chromium")
+    except Exception as e:
+        return f"[ERROR] Could not start headless Chromium: {e}"
+
+    await net.throttle(url)
+    async with _page_sem:
+        context = None
+        try:
+            vw, vh = random.choice(_VIEWPORTS)
+            context = await browser.new_context(
+                user_agent=net.pick_user_agent(),
+                locale="en-US",
+                timezone_id=random.choice(_TIMEZONES),
+                viewport={"width": vw, "height": vh},
+                extra_http_headers={"Accept-Language": "en-US,en;q=0.9"},
+            )
+            page = await context.new_page()
+
+            # Mask headless fingerprints (navigator.webdriver, plugins, chrome
+            # object, WebGL vendor, …). Prefer playwright-stealth if installed;
+            # otherwise apply a minimal built-in shim so we degrade gracefully.
+            if getattr(config, "STEALTH_ENABLED", True):
+                await _apply_stealth(page)
+
+            await page.goto(url, timeout=config.BROWSER_TIMEOUT * 1000,
+                            wait_until="domcontentloaded")
+            # Give SPAs a moment to hydrate.
+            await page.wait_for_timeout(config.BROWSER_SETTLE_MS)
+            html = await page.content()
+        except Exception as e:
+            return f"[ERROR] Chromium failed to render {url}: {e}"
+        finally:
+            if context is not None:
+                try:
+                    await context.close()
+                except Exception:
+                    pass
+
+    # A rendered Cloudflare/CAPTCHA interstitial is not content — flag it so
+    # fetch_page escalates to the unblocker tier instead of caching junk.
+    if net.looks_blocked(200, html):
+        return f"[BLOCKED] Chromium reached {url} but hit an anti-bot challenge."
+
+    soup = BeautifulSoup(html, "html.parser")
+    for junk in soup(["script", "style", "nav", "footer", "header", "aside", "noscript"]):
+        junk.decompose()
+    text = soup.get_text(separator="\n", strip=True)
+    if not text.strip():
+        return f"[EMPTY PAGE] Chromium rendered {url} but found no extractable text."
+    if len(text) > max_chars:
+        text = text[:max_chars] + f"\n\n...[TRUNCATED at {max_chars} chars]..."
+    return text
+
+
+async def shutdown_browser():
+    """Close the shared browser at the end of a run."""
+    global _playwright, _browser
+    try:
+        if _browser is not None:
+            await _browser.close()
+        if _playwright is not None:
+            await _playwright.stop()
+    except Exception:
+        pass
+    finally:
+        _browser = None
+        _playwright = None

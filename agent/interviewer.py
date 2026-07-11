@@ -23,6 +23,7 @@ import time
 
 import config
 from agent.llm import LLMClient, TokenBudget
+# intake also exposes classify_mode() for the direct-objective path (see below)
 
 _SYSTEM = (
     "You are the intake officer of an autonomous investigation engine. Through a SHORT, "
@@ -39,6 +40,21 @@ _SYSTEM = (
     "for. If a request is about something you don't recognize, assume it is a real, current "
     "thing you simply don't know yet, and ask the user to pin it down — do not deny it exists.\n"
     "Your job at intake is to SHARPEN the task and hand it off, not to gatekeep it.\n\n"
+    "## YOU HAVE NO LIVE TOOLS HERE — NEVER INVENT A CURRENT FACT\n"
+    "This interview is a plain conversation: you have NO web access, NO search, NO way to look "
+    "anything up. The live tools belong to the ENGINE that runs after you — not to you. So you "
+    "must NEVER state a specific current fact — a fixture, score, date, price, standing, who "
+    "currently holds an office, whether a company is listed/private — as if you had looked it "
+    "up or 'checked the schedule'. You have not and cannot. Presenting a guessed specific as "
+    "established (e.g. '下一场是阿根廷对法国,7月14日半决赛') is a FABRICATION and is forbidden, "
+    "even when the user says '你自己查清楚' / 'just figure it out yourself'. Your training memory "
+    "of such specifics is stale and unverifiable here.\n"
+    "When pinning the task down depends on a fact you'd have to look up and the user won't or "
+    "can't provide it, do NOT invent it and do NOT stall — FOLD the lookup into the objective "
+    "as the engine's first job. E.g. objective = '确定截至今日世界杯正在进行/下一场的具体比赛是"
+    "哪一场(参赛双方与时间),然后预测其结果'. That is the correct hand-off: the engine has the "
+    "tools to resolve the referent; you do not. This is also the right answer to '你自己查清楚' "
+    "— the engine does the checking, you do not guess.\n\n"
     "EXPLORE ACROSS ROUNDS (don't dump all at once):\n"
     "1. THE DECISION: what judgment or decision will this investigation actually serve? "
     "(That defines 'enough'.)\n"
@@ -78,6 +94,34 @@ _SYSTEM = (
 _MAX_ROUNDS = 8
 
 
+async def classify_mode(objective: str) -> str:
+    """Cheap one-shot MODE classification for the direct-objective path (when no
+    interview runs, so no brief mode exists). Returns 'targeted' or 'exploratory';
+    defaults to 'targeted' on any failure or ambiguity. Same criterion as the
+    interview's MODE guidance, so both entry points classify consistently."""
+    sys = (
+        "Classify an investigation objective's MODE. Reply with JSON only.\n"
+        "• 'targeted' = a crisp, answerable central question or decision: a verdict, a number, "
+        "a forecast of a specific outcome, a buy/sell/should-I call, a specific comparison. The "
+        "engine anchors hard on it and must not drift. MOST objectives are this.\n"
+        "• 'exploratory' = a genuinely open or fuzzy goal: 'map the landscape of X', 'find "
+        "what's interesting/anomalous about Y', 'surprise me', a broad scan with no single "
+        "answer to converge on. Pick this ONLY when the user really wants breadth/discovery — "
+        "not when a crisp question is merely phrased loosely.\n"
+        'JSON: {"mode": "targeted"|"exploratory", "reason": "<one line>"}'
+    )
+    try:
+        llm = LLMClient(TokenBudget(20_000))
+        data = await llm.chat_json(
+            [{"role": "system", "content": sys},
+             {"role": "user", "content": f"OBJECTIVE:\n{objective}"}],
+            temperature=0.0, model=config.LLM_RESEARCH_MODEL)
+        m = str(data.get("mode", "")).strip().lower()
+        return m if m in ("targeted", "exploratory") else "targeted"
+    except Exception:
+        return "targeted"
+
+
 class Interviewer:
     def __init__(self, llm: LLMClient = None):
         # The interview gets its own small budget — it must never eat the run's budget.
@@ -102,7 +146,10 @@ class Interviewer:
             "postdate your knowledge — treat them as real and current, not as errors. When the "
             "user's sense of what is happening now conflicts with your internal clock, the user "
             "(and the live tools) win; never tell the user a current event 'hasn't happened' or "
-            "'doesn't exist'."
+            "'doesn't exist'. But you ALSO have no way to look up what is happening now during "
+            "this interview — so never assert the specifics of a current event (who is playing, "
+            "the schedule, the score, the standings) as if verified. If a specific is needed and "
+            "unknown, hand it to the engine to resolve inside the objective; do not fabricate it."
         )
         brief = None
         for _round in range(_MAX_ROUNDS):
@@ -150,16 +197,4 @@ class Interviewer:
                 self._print_brief(brief)
                 answer = (await asyncio.to_thread(input, "👉 确认开跑?(y=开始 / q=退出 / 其他=继续修改): ")).strip()
                 if answer.lower() in ("y", "yes", "go", "开始"):
-                    return brief
-                if answer.lower() in ("q", "quit", "exit", "退出"):
-                    return None
-                history.append({"role": "user", "content": f"[REVISION] 用户对简报的修改意见: {answer}"})
-                continue
-
-            answer = (await asyncio.to_thread(input, "👉 ")).strip()
-            if answer.lower() in ("q", "quit", "exit", "退出"):
-                return None
-            if answer.lower() in ("go", "开始"):
-                history.append({"role": "user", "content":
-                                "[FORCE] 用户要求立即定稿。基于已有信息输出 ready=true 的最终简报,缺口自行标注为待引擎调查。"})
-                conti
+         

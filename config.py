@@ -118,4 +118,89 @@ BROWSER_SETTLE_MS = 2500     # extra wait for SPA hydration after DOMContentLoad
 # ============================================================
 # Rotate desktop User-Agents on the plain-HTTP and Chromium tiers.
 UA_ROTATION = True
-# Apply playwright-stealth to the Chromium tier (masks he
+# Apply playwright-stealth to the Chromium tier (masks headless fingerprints).
+STEALTH_ENABLED = True
+
+# Rotating proxy for BOTH plain HTTP and Chromium. One gateway URL, e.g.
+#   http://user:pass@gate.provider.com:7000     (rotating residential gateway)
+# Leave blank to fetch from the local IP.
+PROXY_URL = os.environ.get("GLEANIX_PROXY_URL", "").strip()
+
+# Heavy-artillery tier: all-in-one unblocker API (proxy rotation + Cloudflare
+# bypass + CAPTCHA solving behind one endpoint). Used only when plain + Chromium
+# are still blocked (or for UNBLOCKER_FORCE_HOSTS below).
+#   MODE: scraperapi | zenrows | scrapingbee | brightdata | generic
+UNBLOCKER_MODE = os.environ.get("GLEANIX_UNBLOCKER_MODE", "scraperapi").strip().lower()
+UNBLOCKER_API_KEY = os.environ.get("GLEANIX_UNBLOCKER_API_KEY", "").strip()
+# For brightdata/generic (proxy-style unblocker): http://user:pass@host:port
+UNBLOCKER_PROXY = os.environ.get("GLEANIX_UNBLOCKER_PROXY", "").strip()
+UNBLOCKER_TIMEOUT = int(os.environ.get("GLEANIX_UNBLOCKER_TIMEOUT", 90))
+
+# Per-provider credentials. ANY that are set join the failover chain (primary
+# UNBLOCKER_MODE first, then the rest) — run two independent unblockers and the
+# second one takes over when the first can't crack a page. UNBLOCKER_API_KEY is
+# treated as the credential for whichever provider UNBLOCKER_MODE names.
+SCRAPERAPI_API_KEY = (os.environ.get("GLEANIX_SCRAPERAPI_KEY", "").strip()
+                      or (UNBLOCKER_API_KEY if UNBLOCKER_MODE == "scraperapi" else ""))
+ZENROWS_API_KEY = (os.environ.get("ZENROWS_API_KEY", "").strip()
+                   or (UNBLOCKER_API_KEY if UNBLOCKER_MODE == "zenrows" else ""))
+SCRAPINGBEE_API_KEY = (os.environ.get("SCRAPINGBEE_API_KEY", "").strip()
+                       or (UNBLOCKER_API_KEY if UNBLOCKER_MODE == "scrapingbee" else ""))
+BRIGHTDATA_PROXY = (os.environ.get("GLEANIX_BRIGHTDATA_PROXY", "").strip()
+                    or (UNBLOCKER_PROXY if UNBLOCKER_MODE in ("brightdata", "generic") else ""))
+# Skip straight to the unblocker for these hosts (comma-separated in env) —
+# for sites known to always challenge (heavy Cloudflare/WAF, Google SERP…).
+UNBLOCKER_FORCE_HOSTS = [
+    h.strip().lower()
+    for h in os.environ.get("GLEANIX_UNBLOCKER_FORCE_HOSTS", "").split(",")
+    if h.strip()
+]
+
+# Polite pacing so we never self-DoS a host into blocking us.
+DEFAULT_DOMAIN_DELAY = 1.0    # min seconds between requests to the same host
+DOMAIN_RATE_LIMITS = {        # host -> min seconds between requests (override)
+    "www.sec.gov": 0.12,      # EDGAR fair-access is ~10 req/s
+    "efts.sec.gov": 0.12,
+    "data.sec.gov": 0.12,
+}
+# EDGAR 403s requests without a declared User-Agent. Set a real contact string.
+EDGAR_USER_AGENT = os.environ.get(
+    "GLEANIX_EDGAR_UA", "Gleanix Research contact@gleanix.local").strip()
+
+# ============================================================
+# Page fetching / citation verification
+# ============================================================
+FETCH_TIMEOUT = 20           # seconds per page fetch
+FETCH_MAX_ATTEMPTS = 3       # plain-HTTP retries (backoff) before escalating tier
+FETCH_CACHE_TTL = 900        # seconds; parallel researchers + verifier share one snapshot
+FETCH_CACHE_MAX = 300        # max cached pages per run (oldest evicted)
+FETCH_MAX_CHARS = 8000       # chars of page text returned to the model
+VERIFY_SAMPLE_SIZE = 16      # max distinct source URLs actually re-fetched per verify pass
+VERIFY_PAGE_CHARS = 6000     # chars of page text shown to the verifier model
+VERIFY_CONCURRENCY = 4       # URLs verified in parallel
+
+# ============================================================
+# Live investigation board
+# ============================================================
+BOARD_ENABLED = True         # auto-start the local board with each run
+BOARD_PORT = 8765            # tries upward if occupied
+# Optional mid-run human steering: the board gains an input box that queues
+# messages for the director, which reads them at the start of its next turn.
+# Fully passive — if you never type anything, the run is unaffected.
+STEERING_ENABLED = True
+
+# ============================================================
+# Challenger (adversarial audit)
+# ============================================================
+# The auditor can't read an unbounded ledger, so we bound what enters its
+# context — but by PRIORITY, not chronology: rows the deliverable cites and
+# danger-flagged rows are ALWAYS included; the rest fill newest→oldest. This
+# stops large investigations from hiding load-bearing evidence from the audit.
+CHALLENGER_EVIDENCE_CAP = 160        # target size of the evidence view
+CHALLENGER_EVIDENCE_HARD_MAX = 400   # absolute ceiling (protect auditor context)
+
+# ============================================================
+# QA thresholds
+# ============================================================
+QA_PASS_TOTAL = 75           # out of 100
+QA_PASS_MIN_DIMENSION = 12   # out of 20

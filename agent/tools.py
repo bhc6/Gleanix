@@ -379,4 +379,83 @@ def build_default_registry() -> ToolRegistry:
         "type": "function",
         "function": {
             "name": "web_search",
-    
+            "description": (
+                "Search the web for real-time information. Returns title, URL and "
+                "snippet for each result. For people/entities with common names, "
+                "always add disambiguating terms (affiliation, domain, project)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "The search query."},
+                    "max_results": {"type": "integer", "description": "Max results (default 6)."},
+                    "freshness": {"type": "string",
+                                  "enum": ["day", "week", "month", "year", "pd", "pw", "pm", "py"],
+                                  "description": "Restrict results to this recency window "
+                                                 "(day/week/month/year, or Brave codes pd/pw/pm/py). "
+                                                 "USE THIS whenever the question involves "
+                                                 "'latest/recent/最新' or a live/ongoing event — "
+                                                 "it filters out stale years at the source."},
+                },
+                "required": ["query"],
+            },
+        },
+    }, web_search)
+    registry.register("fetch_page", {
+        "type": "function",
+        "function": {
+            "name": "fetch_page",
+            "description": (
+                "Fetch a URL and return its text. Handles HTML pages AND PDF documents "
+                "(papers, filings, whitepapers). JS-heavy pages automatically fall back "
+                "to Chromium rendering."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "The URL to fetch."},
+                },
+                "required": ["url"],
+            },
+        },
+    }, fetch_page)
+    registry.register("browse_page", {
+        "type": "function",
+        "function": {
+            "name": "browse_page",
+            "description": (
+                "Render a URL in a real headless Chromium browser (JavaScript executed) "
+                "and return the visible text. Use for SPAs, dashboards, social threads, "
+                "or whenever fetch_page returns empty/blocked content — this is the "
+                "first-hand view of the page."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "The URL to render."},
+                },
+                "required": ["url"],
+            },
+        },
+    }, browse_page)
+    registry.register("fetch_tweet", {
+        "type": "function",
+        "function": {
+            "name": "fetch_tweet",
+            "description": (
+                "Fetch ONE public tweet/X post first-hand (verbatim text + author) via "
+                "Twitter's public oEmbed endpoint — works even when X API search is "
+                "permission-blocked. Workflow for X sentiment: web_search with "
+                "'site:x.com <topic>' to harvest tweet URLs, then fetch_tweet each URL."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "tweet_url": {"type": "string",
+                                  "description": "Full tweet URL, e.g. https://x.com/user/status/123..."},
+                },
+                "required": ["tweet_url"],
+            },
+        },
+    }, fetch_tweet)
+    return registry

@@ -327,4 +327,36 @@ class Store:
             "SELECT * FROM audit WHERE run_id = ? ORDER BY id DESC LIMIT ?", (run_id, limit))
         return [dict(r) for r in reversed(rows)]
 
-    # ---------------- mid-run human stee
+    # ---------------- mid-run human steering (optional) ----------------
+    def add_steering(self, run_id: str, message: str) -> int:
+        cur = self._exec(
+            "INSERT INTO steering (run_id, message, created_at) VALUES (?,?,?)",
+            (run_id, message, _now()))
+        return cur.lastrowid
+
+    def pop_steering(self, run_id: str) -> list:
+        """Return unconsumed steering messages and mark them consumed."""
+        rows = self._query(
+            "SELECT * FROM steering WHERE run_id = ? AND consumed_at IS NULL ORDER BY id",
+            (run_id,))
+        out = [dict(r) for r in rows]
+        if out:
+            marks = ",".join("?" * len(out))
+            self._exec(f"UPDATE steering SET consumed_at = ? WHERE id IN ({marks})",
+                       (_now(), *[r["id"] for r in out]))
+        return out
+
+    def list_steering(self, run_id: str) -> list:
+        return [dict(r) for r in self._query(
+            "SELECT * FROM steering WHERE run_id = ? ORDER BY id", (run_id,))]
+
+    # ---------------- audit ----------------
+    def audit(self, run_id: str, kind: str, detail: str, task_id: int = None):
+        self._exec(
+            "INSERT INTO audit (run_id, task_id, ts, kind, detail) VALUES (?,?,?,?,?)",
+            (run_id, task_id, _now(), kind, (detail or "")[:4000]),
+        )
+
+    def close(self):
+        with self._lock:
+            self._conn.close()

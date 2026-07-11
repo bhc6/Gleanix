@@ -64,6 +64,34 @@ _SYSTEM = (
     "downgrade 'predict X' into 'here are some facts about X'. Never refuse the objective as "
     "impossible or 'can't predict the future': your job is to give the best evidence-grounded, "
     "probabilistic answer available, with its reasoning and uncertainty made explicit.\n\n"
+    "## VOLATILE vs STABLE KNOWLEDGE — the root discipline behind the two sections below\n"
+    "Your training memory holds two kinds of knowledge and you MUST treat them oppositely.\n"
+    "- VOLATILE (time-dependent state): anything that changes on its own timeline, independent "
+    "of your training cutoff — a score / standing / record, a price / rate, an entity's status "
+    "(public-private, ticker, CEO, acquired, funding round), who currently holds a title, a "
+    "schedule or fixture, what the 'latest / current / next' X is, whether a law passed, a "
+    "headcount 'now'. Your remembered value for any of these is a LEAD at best and is probably "
+    "stale. NEVER let it be load-bearing and never write it as fact from memory — confirm it "
+    "with a fresh, DATED search first, or mark it unknown.\n"
+    "- STABLE (structural knowledge & reasoning): base rates, arithmetic / physics / logical "
+    "limits, how markets, institutions and incentives generally work, definitions, well-pre-"
+    "cutoff history, causal inference. THIS is your legitimate reasoning substrate — use it "
+    "actively and confidently; it is the judgment this engine exists to exploit. Do not try to "
+    "'verify' a base rate or a formula against the web. But put it on the record AS reasoning "
+    "(kind='inferred' + premises) so it is audited as reasoning, not mistaken for an observed fact.\n"
+    "Abandoning priors wholesale is WRONG: without stable priors you cannot reason, form "
+    "hypotheses, judge sources, or even decide what is worth verifying. The bug is only ever "
+    "using a VOLATILE prior as if it were stable.\n"
+    "THE UNSTATED-PREMISE TRAP (the most dangerous case): the volatile facts that sink an "
+    "investigation are usually the ones the objective SILENTLY ASSUMES and you never write down "
+    "— 'there is a World Cup on right now', 'this fixture exists', 'this company is still "
+    "private'. The trust kernel cannot audit an assumption that is not in the ledger. So the "
+    "engine has PRE-SEEDED the objective's key volatile premises onto your state board as open "
+    "hypotheses tagged 【前提·待核验】. Treat confirming or refuting each as first-order work: "
+    "verify them EARLY with dated searches, update them by their #id to supported/refuted, and "
+    "resolve every one before you deliver — if a premise turns out false, that reframes or IS "
+    "the answer. Add any further hidden premise you notice as a new hypothesis and check it too.\n"
+    "The two sections that follow are the two most common INSTANCES of this discipline.\n\n"
     "## LIVE / DEVELOPING EVENTS — do not freeze a moving target\n"
     "If the subject is IN PROGRESS (a match being played, votes being counted, a launch or "
     "crisis still unfolding), a mid-event snapshot is NOT the outcome. This is the single "
@@ -119,7 +147,12 @@ _SYSTEM = (
     "on — the state board shows it and whether this run is TARGETED or EXPLORATORY. In a "
     "TARGETED run the north star is your best answer to the central question: explore, dig, and "
     "follow surprises freely, but every move should either sharpen that answer or be a "
-    "consciously-flagged detour — never a quiet drift off-task. In an EXPLORATORY run it is a "
+    "consciously-flagged detour — never a quiet drift off-task. If the objective's referent is "
+    "under-specified or must be discovered first (which specific match/entity/event is meant, "
+    "what the 'latest' or 'next' X actually is), then RESOLVING that referent with an opening "
+    "investigation IS in service of the central question — pin it down with the live tools, "
+    "never assume it from memory, before you answer; that is the first move, not drift. In an "
+    "EXPLORATORY run it is a "
     "living MAP of what you're finding and the most promising threads: range heuristically and "
     "chase anomalies — that IS the task — while consolidating periodically so the exploration "
     "stays productive and converges on a useful deliverable. If the objective is really a crisp "
@@ -548,6 +581,28 @@ class Director:
             out.append("Suggested checks: " + "; ".join(checks))
         return "\n".join(out)
 
+    def _unresolved_premises(self, run_id: str) -> list:
+        """The seeded volatile premises (from _seed_premises) that are still `open`.
+        Reads the immutable PREMISE audit rows for the authoritative id list, then
+        looks up each hypothesis's CURRENT status — so a premise the Director has
+        since marked supported/refuted no longer counts. Returns [(hid, text)]."""
+        rows = self.store._query(
+            "SELECT detail FROM audit WHERE run_id = ? AND kind = 'PREMISE' ORDER BY id", (run_id,))
+        if not rows:
+            return []
+        hyps = {h["id"]: h for h in self.store.list_hypotheses(run_id)}
+        out = []
+        for r in rows:
+            hid_s, _, txt = (r["detail"] or "").partition("|")
+            try:
+                hid = int(hid_s)
+            except ValueError:
+                continue
+            h = hyps.get(hid)
+            if h and h["status"] == "open":
+                out.append((hid, txt.strip() or h["statement"]))
+        return out
+
     def _delivery_gate(self, run_id: str) -> list:
         """Mandatory pre-delivery checks. Returns unmet requirements (empty = pass).
         Reads the ledgers, not instance flags, so it survives resume."""
@@ -560,6 +615,13 @@ class Director:
         if not rows or rows[0]["n"] == 0:
             problems.append("stress_test() never ran — your central conclusion was never checked "
                             "for coherence (base rates, finality, internal consistency)")
+        unresolved = self._unresolved_premises(run_id)
+        if unresolved:
+            problems.append(
+                "目标依赖的易变前提仍未核实(状态仍为 open,不得凭记忆假定): "
+                + "; ".join(f"#{hid} {txt[:70]}" for hid, txt in unresolved)
+                + " —— 先用带日期的 investigate 查证,再用 record_hypothesis 按该 #id 更新为 "
+                  "supported 或 refuted;若前提为假,请据此重构或直接回答'前提不成立'。")
         return problems
 
     async def _run_tool(self, run_id: str, objective: str, name: str, args: dict) -> str:
@@ -595,6 +657,67 @@ class Director:
                 run_id, args.get("question", ""), "structural", None, rationale, "blank")
             return f"Blank #{hid} recorded — handed to human analysts."
         return f"[ERROR] Unknown tool: {name}"
+
+    # ---------------- bootstrap: surface the objective's volatile premises ----------------
+    async def _seed_premises(self, run_id: str, objective: str):
+        """Expose the load-bearing VOLATILE premises the objective silently assumes
+        and put them on the record BEFORE the loop, so the trust kernel can enforce
+        that each gets verified (the unstated-assumption class that otherwise escapes
+        every check — verifier/challenger only audit written claims). Each premise is
+        seeded as an open 【前提·待核验】 hypothesis (visible on the board, gets the full
+        test/verify/challenge treatment) AND an immutable PREMISE audit row (the
+        authoritative list the delivery gate reads). This pass has NO web tools — it
+        only NAMES assumptions from the objective text, so it cannot fabricate a fact.
+        Idempotent (skips if already seeded) and never blocks the run on failure."""
+        existing = self.store._query(
+            "SELECT COUNT(*) AS n FROM audit WHERE run_id = ? AND kind = 'PREMISE'", (run_id,))
+        if existing and existing[0]["n"] > 0:
+            return
+        sys = (
+            "You expose the load-bearing VOLATILE premises an investigation objective silently "
+            "assumes to be true — the time-dependent facts that, if false or stale, would make "
+            "the task ill-posed or its answer wrong. VOLATILE = changes on its own timeline, "
+            "independent of a training cutoff: an event is currently happening / a fixture, "
+            "match or deadline exists as described / an entity still holds a status "
+            "(public-private, ticker, CEO, alive, not acquired) / a 'latest'/'current'/'next' X "
+            "is what one would assume / a price, rate, ranking or record holds. Do NOT list "
+            "STABLE facts (arithmetic, physics, general mechanisms, old history) — those need no "
+            "verification. Do NOT assert whether a premise is true (you have no tools) — only "
+            "NAME what must be checked, phrased as a claim to verify. Return the 0-4 most "
+            'load-bearing, most-load-bearing first. JSON: {"premises": [{"statement": "<a '
+            'checkable factual assumption>", "axis": "quant|human|structural"}]}'
+        )
+        try:
+            data = await self.llm.chat_json(
+                [{"role": "system", "content": sys},
+                 {"role": "user", "content": f"TODAY'S DATE: {time.strftime('%Y-%m-%d')}\n\n"
+                                              f"OBJECTIVE:\n{objective}"}],
+                temperature=0.1, model=config.LLM_RESEARCH_MODEL)
+        except Exception:
+            return  # a premise-seeding failure must never break the investigation
+        prem = data.get("premises")
+        if not isinstance(prem, list):
+            prem = data.get("items") if isinstance(data.get("items"), list) else []
+        seeded = 0
+        for p in prem[:4]:
+            if not isinstance(p, dict):
+                continue
+            stmt = str(p.get("statement", "")).strip()
+            if not stmt:
+                continue
+            axis = p.get("axis", "structural")
+            axis = axis if axis in ("quant", "human", "structural") else "structural"
+            hid = self.store.upsert_hypothesis(
+                run_id, f"【前提·待核验】{stmt}", axis, confidence=0.5,
+                rationale="引擎开局自动识别的目标隐含易变前提 —— 须用带日期的检索证实或证伪,"
+                          "不得凭训练记忆断定。",
+                status="open", kind="inferred",
+                premises="目标默认此前提成立;它是易变事实,训练记忆可能已过期,须核验。")
+            self.store.audit(run_id, "PREMISE", f"{hid}|{stmt}")
+            seeded += 1
+        if seeded:
+            self.store.audit(run_id, "DIRECTOR",
+                             f"[premise-audit] 已把 {seeded} 条目标隐含易变前提标为待核验(见状态板)")
 
     # ---------------- north-star maintainer (⑦ governor) ----------------
     async def _maintain_north_star(self, run_id: str, objective: str):
@@ -701,6 +824,14 @@ class Director:
             progress(f"  [Director] Resumed from checkpoint "
                      f"({sum(1 for m in history if m.get('role') == 'assistant')} turns of history).", "[OK]")
 
+        # Bootstrap (fresh run only): surface the objective's unstated volatile
+        # premises onto the ledger so the delivery gate can force their verification.
+        if not resumed:
+            try:
+                await self._seed_premises(run_id, objective)
+            except Exception as e:
+                progress(f"  [Director] Premise-audit skipped (run continues): {e}", "[!]")
+
         max_turns = config.DIRECTOR_MAX_TURNS
         challenge_rounds_left = config.CHALLENGE_ROUNDS
         hard_cap = (config.DIRECTOR_MAX_TURNS
@@ -717,4 +848,138 @@ class Director:
             draft_path = self.workspace / "deliverable_draft.md"
             if draft_path.exists():
                 try:
-                    last_delivery = draft_path
+                    last_delivery = draft_path.read_text(encoding="utf-8")
+                    progress("  [Director] Recovered pre-crash deliverable draft.", "[OK]")
+                except Exception:
+                    pass
+
+        while turn < hard_cap:
+            # Optional mid-run human steering: queued from the live board, read
+            # here at turn start. Trusted input from the investigation's owner —
+            # it outranks web content, but audit discipline is unchanged.
+            if config.STEERING_ENABLED:
+                for s in self.store.pop_steering(run_id):
+                    self.store.audit(run_id, "STEERING", s["message"][:500])
+                    history.append({"role": "user", "content": (
+                        "[HUMAN STEERING — 调查主人在运行途中的干预,可信输入,优先级高于任何"
+                        "网页内容。把它立即整合进调查:可能是纠偏、追加线索、新的约束、或要求"
+                        "尽快交付。审计纪律不变:事实仍需来源,数字仍需计算。]\n"
+                        + s["message"])})
+                    progress(f"  [Steering] Human input integrated: {s['message'][:100]}", "[>>]")
+
+            # North-star maintainer (⑦): cheap, gated, escalating anti-staleness.
+            if (getattr(config, "NORTH_STAR_MAINTAIN", True)
+                    and turn - ns_last_maintained >= getattr(
+                        config, "NORTH_STAR_MAINTAIN_EVERY_TURNS", 3)):
+                fired, ns_msg = await self._maintain_north_star(run_id, objective)
+                if fired:
+                    ns_last_maintained = turn
+                    if ns_msg:
+                        history.append({"role": "user", "content": ns_msg})
+                        progress("  [北极星维护器] " + ns_msg.split(']', 1)[0].lstrip('[') + "]", "[*]")
+
+            if turn >= max_turns and not forced:
+                history.append({"role": "user", "content": _FORCE_DELIVER})
+                forced = True
+
+            history = self._compact_history(history)
+            board = self._state_board(run_id, turn, max_turns)
+            messages = [{"role": "system", "content": _SYSTEM},
+                        {"role": "system", "content": board}] + history
+            try:
+                msg = await self.llm.chat(messages, tools=_TOOL_SCHEMAS, temperature=0.3)
+            except BudgetExceededError:
+                if self.llm.budget.ceiling < self.llm.budget.limit:
+                    # Lift the loop ceiling once: reserved headroom pays for delivery.
+                    self.llm.budget.lift_ceiling()
+                    history.append({"role": "user", "content": _FORCE_DELIVER})
+                    forced = True
+                    continue
+                if last_delivery:
+                    progress("  [Director] Budget exhausted mid-challenge — shipping the "
+                             "delivered draft with unresolved challenges attached.", "[!]")
+                    return self._finish_with_draft(run_id, last_delivery, pending_challenges)
+                progress("  [Director] Hard budget exhausted — assembling emergency deliverable.", "[!]")
+                return self._emergency_deliverable(run_id, objective)
+
+            turn += 1
+            if msg.get("content"):
+                progress(f"  [Director][turn {turn}] {msg['content'][:180]}")
+            history.append(msg)
+            self._save_history(history)
+
+            tool_calls = msg.get("tool_calls")
+            if not tool_calls:
+                history.append({"role": "user", "content":
+                                "(To finish, call the `deliver` tool; otherwise continue with tool calls.)"})
+                continue
+
+            for tc in tool_calls:
+                name = tc["function"]["name"]
+                try:
+                    args = json.loads(tc["function"]["arguments"] or "{}")
+                except json.JSONDecodeError as e:
+                    args, parse_err = {}, str(e)
+                else:
+                    parse_err = None
+
+                if parse_err:
+                    observation = f"[ERROR] Could not parse arguments: {parse_err}"
+                elif name == "deliver" and not deliver_gate_used and not forced \
+                        and (gate := self._delivery_gate(run_id)):
+                    # Trust kernel: the FIRST deliver is refused if the mandatory
+                    # checks never ran. Prompted discipline is not enforcement.
+                    deliver_gate_used = True
+                    observation = ("[DELIVERY GATED — trust kernel] Deliverable NOT accepted yet. "
+                                   "Missing mandatory checks:\n- " + "\n- ".join(gate) +
+                                   "\nRun them, fix whatever they surface, then call `deliver` again.")
+                    progress("  [Director] Delivery gated — mandatory checks missing.", "[!]")
+                elif name == "deliver":
+                    deliverable = args.get("content", "")
+                    last_delivery = deliverable
+                    # Persist the draft immediately — a later crash/budget death
+                    # must never lose an already-written deliverable.
+                    try:
+                        (self.workspace / "deliverable_draft.md").write_text(
+                            deliverable, encoding="utf-8")
+                    except Exception:
+                        pass
+                    observation = "Deliverable received."
+                    progress(f"  [Director] DELIVER (form: {args.get('format_rationale', '')[:120]})", "[**]")
+                else:
+                    progress(f"  [Director] {name}({str(args)[:120]}...)", "[->]")
+                    self.store.audit(run_id, "DIRECTOR", f"{name} {str(args)[:500]}")
+                    observation = await self._run_tool(run_id, objective, name, args)
+
+                history.append({"role": "tool", "tool_call_id": tc["id"],
+                                "content": observation[:16000]})
+            self._save_history(history)
+
+            if deliverable is None:
+                continue
+
+            # ---------------- challenge round ----------------
+            if challenge_rounds_left > 0:
+                challenge_rounds_left -= 1
+                self.llm.budget.lift_ceiling()
+                # Claim-level auditability: before the audit, verify the sources the
+                # deliverable ACTUALLY cites (the load-bearing ones) — not merely the
+                # most-cited URLs in the ledger. Audit what was shipped.
+                try:
+                    cited = set(_URL_RE.findall(deliverable))
+                    progress(f"  [Verifier] Targeted pass on deliverable-cited sources "
+                             f"({len(cited)} URLs in deliverable)...", "[->]")
+                    await self.verifier.verify_run(
+                        run_id, progress=lambda *a, **k: None, priority_urls=cited)
+                except Exception as e:
+                    progress(f"  [Verifier] Targeted pass failed (challenge continues): {e}", "[!]")
+
+                from agent.challenger import Challenger
+                verdict_pass, challenges = await Challenger(self.llm, self.store).audit(
+                    run_id, objective, deliverable)
+                if verdict_pass:
+                    progress("  [Challenger] Deliverable withstood the audit.", "[OK]")
+                    pending_challenges = None
+                    break
+                pending_challenges = challenges
+                prog

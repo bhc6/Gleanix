@@ -17,4 +17,18 @@ rich>=13.0.0
 # Headless Chromium rendering (first-hand JS content)
 # After install, run once: playwright install chromium
 playwright>=1.44.0
-# Anti-bot: masks headless fingerprints on th
+# Anti-bot: masks headless fingerprints on the Chromium tier (optional but
+# strongly recommended for scraping protected sites). browser.py supports both
+# the v2 (Stealth) and v1 (stealth_async) APIs, and falls back to a built-in
+# shim if absent, so the engine still runs without it.
+playwright-stealth>=2.0.0
+
+# MCP tool sources (only needed if mcp_servers.json is configured)
+mcp>=1.0.0
+
+# Audit dossier rendering (markdown -> HTML)
+markdown>=3.6
+
+# Optional: local document reading (agent/tools.py read_document)
+PyMuPDF>=1.24.0       # .pdf
+python-docx>=1.1.0    # .docx

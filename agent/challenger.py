@@ -87,7 +87,16 @@ _AUDIT_PROMPT = (
     "price — a company remembered as private may have IPO'd since. If the deliverable classifies "
     "an entity's status without a ledger entry that actually confirms it (not just an unrelated "
     "data point about the company), attack it — this is a training-memory assertion dressed up "
-    "as a researched fact, not something the ledger established.\n\n"
+    "as a researched fact, not something the ledger established.\n"
+    "11. UNSTATED / STALE VOLATILE PREMISE THE ANSWER RESTS ON (generalizes #6 and #10 beyond "
+    "scores and entity-status): any load-bearing VOLATILE fact the deliverable assumes — an "
+    "event is currently happening, a fixture/match/deadline exists as described, a "
+    "'latest/current/next' X, a price/rate/ranking/record, who holds an office now — must trace "
+    "to a CURRENT, dated evidence-ledger entry that actually confirms THAT fact. Attack it even "
+    "when the assumption is IMPLICIT and never written as a sentence (e.g. the entire answer "
+    "presupposes a tournament is on, or a deal has closed) — an unstated volatile premise is "
+    "exactly what slips past citation-checking. If the ledger does not currently establish the "
+    "premise, the answer may rest on a stale training-memory assumption; say so and name it.\n\n"
     "Be specific: quote the offending sentence, name the ledger entry that indicts it. "
     "If the deliverable genuinely holds up, say so — do not invent complaints to look busy.\n"
     'Respond with JSON: {"verdict": "pass" | "challenge", "challenges": ["<specific '
@@ -143,4 +152,91 @@ class Challenger:
             return "(empty)"
         cap = getattr(config, "CHALLENGER_EVIDENCE_CAP", 160)
         hard = getattr(config, "CHALLENGER_EVIDENCE_HARD_MAX", 400)
-        cited = set(re.findall
+        cited = set(re.findall(r"https?://[^\s)\]>\"'，。]+", deliverable))
+
+        def critical(r):
+            return r["source_url"] in cited or _is_danger(r)
+
+        priority = [r for r in evidence if critical(r)]
+        rest = [r for r in evidence if not critical(r)]
+
+        selected, seen = [], set()
+        for r in priority:
+            if r["id"] in seen:
+                continue
+            selected.append(r)
+            seen.add(r["id"])
+            if len(selected) >= hard:
+                break
+        for r in reversed(rest):  # newest first (ledger is ORDER BY id asc)
+            if len(selected) >= cap:
+                break
+            if r["id"] in seen:
+                continue
+            selected.append(r)
+            seen.add(r["id"])
+
+        omitted = len(evidence) - len(selected)
+        selected.sort(key=lambda r: r["id"])  # restore ledger order for reading
+        lines = [
+            f"- {'★' if critical(r) else ' '}[{r['verification']}] "
+            f"{r['claim'][:160]} ({r['source_url']})"
+            for r in selected
+        ]
+        if omitted > 0:
+            lines.append(
+                f"- (…省略 {omitted} 条低优先级证据;交付物引用项与高风险项已全部纳入。"
+                f"★ = 被引用或高风险)")
+        return "\n".join(lines)
+
+    async def audit(self, run_id: str, objective: str, deliverable: str) -> Tuple[bool, str]:
+        """Returns (passed, challenges_text)."""
+        evidence = self.store.list_evidence(run_id)
+        hyps = self.store.list_hypotheses(run_id)
+        stats = self.store.verification_stats(run_id)
+
+        evidence_lines = self._evidence_lines_for_audit(evidence, deliverable)
+        hyp_lines = "\n".join(
+            f"- [{h['axis']}|{'observed' if h.get('kind') == 'observed' else 'inferred'}"
+            f"|{h['status']}|conf={h['confidence']}] {h['statement']}"
+            + (f"  ↳依据: {h['premises'].strip()[:200]}"
+               if h.get("kind") != "observed" and (h.get("premises") or "").strip() else "")
+            for h in hyps) or "(empty)"
+
+        # Which calculations actually ran (from the audit trail).
+        calc_rows = [a for a in self._recent_audit(run_id) if "calculate" in (a.get("detail") or "")]
+        calc_lines = "\n".join(f"- {a['detail'][:200]}" for a in calc_rows[:30]) or "(none executed)"
+
+        user_content = (
+            f"OBJECTIVE:\n{objective}\n\n"
+            f"VERIFICATION SUMMARY: {stats_summary_zh(stats)}\n\n"
+            f"EVIDENCE LEDGER:\n{evidence_lines}\n\n"
+            f"HYPOTHESIS LEDGER:\n{hyp_lines}\n\n"
+            f"EXECUTED CALCULATIONS:\n{calc_lines}\n\n"
+            f"DELIVERABLE UNDER AUDIT:\n{deliverable}"
+        )
+        try:
+            data = await self.llm.chat_json(
+                [{"role": "system", "content": _AUDIT_PROMPT},
+                 {"role": "user", "content": user_content}],
+                temperature=0.1,
+            )
+            # tolerate a bare challenge array (chat_json wraps it under 'items').
+            _ch = data.get("challenges")
+            if not isinstance(_ch, list):
+                _ch = data.get("items") if isinstance(data.get("items"), list) else []
+            llm_challenges = [str(c) for c in _ch]
+            llm_pass = str(data.get("verdict", "")).lower() == "pass"
+        except Exception as e:
+            llm_challenges, llm_pass = [f"[审计器异常,人工复核] {e}"], False
+
+        prog = self._programmatic_checks(run_id, deliverable)
+        all_challenges = prog + llm_challenges
+        passed = llm_pass and not prog
+        text = "\n".join(f"{i + 1}. {c}" for i, c in enumerate(all_challenges)) or "(no challenges)"
+        return passed, text
+
+    def _recent_audit(self, run_id: str) -> list:
+        rows = self.store._query(
+            "SELECT * FROM audit WHERE run_id = ? AND kind = 'DIRECTOR' ORDER BY id", (run_id,))
+        return [dict(r) for r in rows]

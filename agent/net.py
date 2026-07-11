@@ -227,4 +227,79 @@ def unblocker_chain() -> list:
     seen = set()
     for m in order:
         cred = _provider_cred(m)
-        if cr
+        if cred and m not in seen:
+            chain.append((m, cred))
+            seen.add(m)
+    return chain
+
+
+def unblocker_configured() -> bool:
+    return bool(unblocker_chain())
+
+
+def _fetch_one_provider(mode: str, cred: str, url: str, render: bool) -> str:
+    """Fetch through ONE provider. Returns raw HTML or raises."""
+    timeout = getattr(config, "UNBLOCKER_TIMEOUT", 90)
+    js = "true" if render else "false"
+    if mode == "scraperapi":
+        r = requests.get("https://api.scraperapi.com/", params={
+            "api_key": cred, "url": url, "render": js}, timeout=timeout)
+    elif mode == "zenrows":
+        # premium_proxy = ZenRows' anti-bot proxy pool (the old `antibot` param
+        # is deprecated / trial-gated and 400s). js_render executes JavaScript.
+        r = requests.get("https://api.zenrows.com/v1/", params={
+            "apikey": cred, "url": url, "js_render": js, "premium_proxy": "true"},
+            timeout=timeout)
+    elif mode == "scrapingbee":
+        r = requests.get("https://app.scrapingbee.com/api/v1/", params={
+            "api_key": cred, "url": url, "render_js": js}, timeout=timeout)
+    elif mode in ("brightdata", "generic"):
+        # Web Unlocker / generic gateway behaves as a proxy, not a REST API.
+        r = requests.get(url, proxies={"http": cred, "https": cred},
+                         headers=build_headers(url), timeout=timeout,
+                         verify=False)
+    else:
+        raise ValueError(f"Unknown unblocker provider: {mode!r}")
+    r.raise_for_status()
+    return r.text
+
+
+def sync_unblocker_fetch(url: str, render: bool = True) -> str:
+    """Fetch `url` through the unblocker chain, trying each configured provider
+    in order until one returns real (non-challenge) HTML. Raises with a
+    per-provider error trail if they all fail. Only call when
+    unblocker_configured() is True. `render` asks providers to execute JS."""
+    chain = unblocker_chain()
+    if not chain:
+        raise RuntimeError("no unblocker provider is configured")
+    errors = []
+    for mode, cred in chain:
+        try:
+            html = _fetch_one_provider(mode, cred, url, render)
+        except Exception as e:
+            errors.append(f"{mode}: {e}")
+            continue
+        if html and not looks_blocked(200, html):
+            return html
+        errors.append(f"{mode}: returned an empty/challenge page")
+    raise RuntimeError("all unblockers failed → " + " | ".join(errors))
+
+
+def probe_unblocker(url: str, render: bool = True) -> list:
+    """Diagnostic: try EACH configured provider independently (no short-circuit)
+    and report the outcome. Returns [(mode, ok, note), ...]. Used by the smoke
+    test to show per-provider failover behavior — NOT used in the hot path."""
+    out = []
+    for mode, cred in unblocker_chain():
+        try:
+            html = _fetch_one_provider(mode, cred, url, render)
+        except Exception as e:
+            out.append((mode, False, f"error: {str(e)[:140]}"))
+            continue
+        if not html:
+            out.append((mode, False, "empty response"))
+        elif looks_blocked(200, html):
+            out.append((mode, False, "challenge/blocked page returned"))
+        else:
+            out.append((mode, True, f"ok, {len(html)} bytes"))
+    return out

@@ -23,7 +23,10 @@ console = Console()
               help="Override the token budget for this run.")
 @click.option("--interactive", "-i", is_flag=True, default=False,
               help="Refine the objective through the interview even when --objective is given.")
-def main(objective: str, resume: str, budget: int, interactive: bool):
+@click.option("--mode", type=click.Choice(["targeted", "exploratory"]), required=False,
+              help="Force the investigation mode. Omit to classify automatically "
+                   "(the interview classifies; a direct --objective is auto-classified).")
+def main(objective: str, resume: str, budget: int, interactive: bool, mode: str):
     """Gleanix 8.0 - Investigation Loop Engine"""
     if sys.platform == "win32":
         sys.stdout.reconfigure(encoding="utf-8")
@@ -47,12 +50,22 @@ def main(objective: str, resume: str, budget: int, interactive: bool):
                       "or --resume <run_id>.[/yellow]")
         sys.exit(1)
 
+    # Resolve the mode for a NEW run. Explicit --mode wins. Otherwise: the
+    # interview already classified (brief carries a mode); but a DIRECT --objective
+    # with no interview would silently default to targeted, so auto-classify it.
+    effective_mode = mode
+    if not resume and not effective_mode and objective and brief is None:
+        from agent.interviewer import classify_mode
+        effective_mode = asyncio.run(classify_mode(objective))
+        console.print(f"[dim]自动判定调查模式: {effective_mode}[/dim]")
+
     try:
         report = asyncio.run(run_deep_search(
             objective=objective or "",
             resume_run_id=resume,
             token_budget=budget,
             brief=brief,
+            mode=effective_mode,
         ))
         console.print("\n[bold green]====================================================[/bold green]")
         console.print("[bold white]                 MISSION COMPLETE                 [/bold white]")
