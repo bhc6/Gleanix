@@ -9,6 +9,9 @@ knowledge_base/
 agent_final_report.md
 .gleanix_state/
 
+# Local reference documents (may carry third-party copyrights)
+*.pdf
+
 # Python
 __pycache__/
 *.pyc
