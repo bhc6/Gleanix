@@ -49,6 +49,49 @@ def _normalize_freshness(freshness: str):
     return None
 
 
+def _is_usable_search(text: str) -> bool:
+    """A search result worth returning: not an error, not an empty-result note."""
+    if not text:
+        return False
+    t = text.lstrip()
+    return not (t.startswith("[ERROR]") or t.startswith("[NO RESULTS]")
+                or t.startswith("[BLOCKED]"))
+
+
+# ---------------- provider: AnySearch (primary) ----------------
+def _sync_anysearch_search(query: str, max_results: int) -> str:
+    """AnySearch general web search via its JSON-RPC 2.0 endpoint. Anonymous
+    access works (lower limits); a key raises them. Returns AnySearch's own
+    Markdown result block (title/URL/body per hit) — the researcher LLM reads
+    URLs straight out of it, so no fragile re-parsing here."""
+    headers = {
+        "Content-Type": "application/json",
+        "X-Anysearch-Client": config.ANYSEARCH_CLIENT_HEADER,
+    }
+    if config.ANYSEARCH_API_KEY:
+        headers["Authorization"] = f"Bearer {config.ANYSEARCH_API_KEY}"
+    payload = {
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "search",
+                   "arguments": {"query": query, "max_results": min(max_results, 10)}},
+    }
+    resp = requests.post(config.ANYSEARCH_ENDPOINT, json=payload,
+                         headers=headers, timeout=config.ANYSEARCH_TIMEOUT)
+    resp.raise_for_status()
+    data = resp.json()
+    if "error" in data:
+        msg = data["error"].get("message", str(data["error"])) if isinstance(
+            data["error"], dict) else str(data["error"])
+        return f"[ERROR] AnySearch API error: {msg}"
+    content = (data.get("result") or {}).get("content") or []
+    for item in content:
+        if isinstance(item, dict) and item.get("type") == "text":
+            text = (item.get("text") or "").strip()
+            return text or f"[NO RESULTS] Nothing found for query: {query}"
+    return f"[NO RESULTS] Nothing found for query: {query}"
+
+
+# ---------------- provider: Brave (fallback) ----------------
 def _sync_brave_search(query: str, max_results: int, freshness: str = None) -> str:
     params = {"q": query, "count": max_results}
     fresh = _normalize_freshness(freshness)
@@ -74,13 +117,17 @@ def _sync_brave_search(query: str, max_results: int, freshness: str = None) -> s
     return "\n---\n".join(parts)
 
 
-async def web_search(query: str, max_results: int = None, freshness: str = None) -> str:
-    """Brave web search. Returns title/URL/snippet blocks.
-    freshness: day|week|month|year (or Brave codes pd|pw|pm|py) — restrict
-    results to that recency window."""
+async def _anysearch_provider(query: str, max_results: int, freshness: str = None) -> str:
+    # AnySearch has no freshness param; recency is expressed in the query text.
+    try:
+        return await asyncio.to_thread(_sync_anysearch_search, query, max_results)
+    except Exception as e:
+        return f"[ERROR] AnySearch failed: {e}"
+
+
+async def _brave_provider(query: str, max_results: int, freshness: str = None) -> str:
     if not config.BRAVE_SEARCH_API_KEY:
-        return "[ERROR] BRAVE_SEARCH_API_KEY is not set in .env — web search unavailable."
-    max_results = max_results or config.BRAVE_RESULTS_PER_QUERY
+        return "[ERROR] BRAVE_SEARCH_API_KEY is not set."
     global _last_brave_call
     async with _brave_lock:
         wait = config.BRAVE_SEARCH_DELAY - (time.monotonic() - _last_brave_call)
@@ -89,9 +136,33 @@ async def web_search(query: str, max_results: int = None, freshness: str = None)
         try:
             result = await asyncio.to_thread(_sync_brave_search, query, max_results, freshness)
         except Exception as e:
-            result = f"[ERROR] Web search failed: {e}"
+            result = f"[ERROR] Brave search failed: {e}"
         _last_brave_call = time.monotonic()
         return result
+
+
+_SEARCH_PROVIDERS = {"anysearch": _anysearch_provider, "brave": _brave_provider}
+
+
+async def web_search(query: str, max_results: int = None, freshness: str = None) -> str:
+    """Web search over a provider chain (config.SEARCH_PROVIDER_ORDER, default
+    AnySearch → Brave). Returns the first provider's usable results; on error or
+    empty it falls through to the next. Returns title/URL/snippet-style blocks.
+    freshness: day|week|month|year (or codes pd|pw|pm|py) — a recency window
+    (honored by Brave; AnySearch expresses recency in the query text)."""
+    max_results = max_results or config.BRAVE_RESULTS_PER_QUERY
+    order = [p for p in config.SEARCH_PROVIDER_ORDER if p in _SEARCH_PROVIDERS]
+    if not order:
+        order = ["anysearch", "brave"]
+    errors = []
+    for name in order:
+        result = await _SEARCH_PROVIDERS[name](query, max_results, freshness)
+        if _is_usable_search(result):
+            # Tag which provider answered only when a fallback was needed, so the
+            # main line stays clean but a degraded run is diagnosable.
+            return result if name == order[0] else f"[via {name}]\n{result}"
+        errors.append(f"{name}: {result[:100]}")
+    return "[ERROR] All search providers failed or returned nothing — " + " | ".join(errors)
 
 
 def _extract_pdf_text(data: bytes, max_chars: int) -> str:

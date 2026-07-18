@@ -140,7 +140,7 @@ Gleanix 的答案不是"放弃先验"(那会废掉推理能力),而是**分型�
 
 ## 快速开始(评委可独立运行)
 
-**环境**:Python 3.10+。**最少只需两个 key** 即可跑通——`LLM_API_KEY` 与 `BRAVE_SEARCH_API_KEY`;其余全部可选,未配置时自动优雅降级。
+**环境**:Python 3.10+。**最少只需一个 key**(`LLM_API_KEY`)即可跑通——搜索默认走 AnySearch,匿名即可用;其余全部可选,未配置时自动优雅降级。
 
 ### 1) 安装(隔离 venv,不污染主环境)
 
@@ -165,6 +165,66 @@ cp .env.example .env      # Windows: copy .env.example .env
 ```
 编辑 `.env`,至少填:
 - `LLM_API_KEY` — [OpenRouter](https://openrouter.ai) 或任意 OpenAI 兼容网关的 key(默认模型 `deepseek/deepseek-v4-pro` + `deepseek/deepseek-chat`,可在 `.env` 自由替换)
-- `BRAVE_SEARCH_API_KEY` — 免费申请:https://api.search.brave.com
+- 搜索源(任一即可,引擎按 `anysearch → brave` 链自动回退):`ANYSEARCH_API_KEY`([anysearch.com](https://anysearch.com),**可留空匿名使用**,填 key 提升限额)和/或 `BRAVE_SEARCH_API_KEY`(免费申请:https://api.search.brave.com)
 
-可选:`VISION_MODEL`(图表解析)、`GLEANIX_TOKEN_BUDGET`(默认 1.5M)、反�
+可选:`VISION_MODEL`(图表解析)、`GLEANIX_TOKEN_BUDGET`(每次运行的硬性 token 上限,默认 `0` = 不限;设一个正整数即启用上限)、`GLEANIX_SEARCH_ORDER`(搜索源顺序,默认 `anysearch,brave`)、反爬 unblocker 密钥、`mcp_servers.json`(接入 MCP)。
+
+### 模型契约(跨模型通用性)
+
+Gleanix **不绑定任何厂商**:它驱动任意 OpenAI 兼容端点(只认 `LLM_API_BASE` + Bearer,代码里没有硬编码的厂商 URL),已在 DeepSeek、MiniMax-M3 等模型上跑通。适配一个新模型 = 改 `.env`,不改代码。对模型的要求分三档:
+
+- **必需 · 工具调用**:Director 循环由 OpenAI 式 `tools` / `tool_calls` 驱动——这是引擎的硬契约。不支持 function-calling 的模型无法驱动主循环。
+- **建议 · JSON 输出**:结构化调用会带 `response_format`;若端点拒绝该参数,客户端**自动去掉并重试**,解析器也能容错解析纯文本里的 JSON,所以不是硬requirement。
+- **建议 · 用量上报**:预算护栏优先用返回的 `usage.total_tokens`;端点不返回时,客户端**用字符估算推进预算**,护栏依然生效(仅精度下降)。
+
+**对推理型模型(MiniMax-M3、DeepSeek-R1 等)的原生兼容**——中央 LLM 客户端在解析层统一兜住四类常见怪癖,换模型无需改动:内联 `<think>…</think>` 思维链自动剥离(不污染主线上下文);Python 风格 repr(单引号 / `True/False/None`)用 `ast.literal_eval` 安全解析;多余尾括号 / 尾部散文按括号配平切掉;被截断的 JSON 尽力修复并抢救已生成字段。`doctor.py` 会对你当前配置的模型**实测**上述能力,缺哪项当场报出。
+
+### 3) 自检 → 开跑
+
+```bash
+python doctor.py                       # 全绿再开跑;失败项都带确切修复命令
+python main.py                         # 调查前探讨:先聊清楚,再放引擎出去跑
+```
+
+交付物落在 `workspaces/<run_id>/deliverable.md`,查账档案 `workspaces/<run_id>/dossier.html`,计算痕迹在同目录 `calculations/`。
+
+> **MCP 安全提示**:研究代理会摄入不可信网页内容,只接入在 prompt injection 下无害的 MCP server(只读 API 可以;会写入/执行的不行)。
+
+## 使用
+
+```bash
+python main.py                                       # 无目标 → 进入访谈,自动判定模式
+python main.py --objective "验证 [Project X] 的真实硬件 ROI 与代币通胀螺旋"
+python main.py --objective "梳理 AI 推理芯片赛道格局" --mode exploratory   # 强制探索模式
+python main.py -i --objective "大概想查一下 X"        # 带初始想法进访谈细化
+python main.py --resume run_1783416052_a1b2c3        # 断点续跑
+python main.py --resume run_xxx --budget 800000      # 续跑并追加预算
+```
+
+**调查前探讨(访谈)**:围绕六维——服务什么判断/决策、实体消歧、范围时间、定量×人性侧重、**你的先验怀疑**、红线。你的怀疑作为**种子假设**入账本,标注"待检验,而非待证实"——引擎证伪它与证实它同等有价值(反谄媚设计)。访谈用独立小预算,不占调查预算,也不问报告格式。
+
+**目标是预测/推荐/规划也没问题**:预测、"谁会赢"、买/卖建议、方案对比都是一等交付物,引擎通过调查其证据基础(现状、数据、激励、基准率)再推理到带置信度的答案,而不是把"预测 X"降级成"关于 X 的一些事实"。
+
+## 代码结构
+
+| 文件 | 职责 |
+|---|---|
+| `agent/director.py` | **核心循环**:北极星状态板、元工具、前提审计、交付闸门、定向核验、强制/应急交付 |
+| `agent/challenger.py` | 对抗质询:程序化检查 + 十一路 LLM 审计,对照三本账 |
+| `agent/researcher.py` | 研究子代理(ReAct,同轮工具并行,易变/稳定纪律,来源分级 + 三角验证,证据 + leads) |
+| `agent/verifier.py` | 引用核验:并行重访,逐断言判定(含 time_sensitive),交付物引用优先 |
+| `agent/calculator.py` | 定量计算沙盒(子进程 + 超时 + 存档) |
+| `agent/tools.py` / `net.py` / `browser.py` / `mcp_tools.py` | 只读工具注册表 / 四级抓取管道 / 共享 Chromium / 通用 MCP 加载 |
+| `agent/vision.py` | 视觉解析:图表/示意图/截图 → 结构化数据(仅 URL) |
+| `agent/llm.py` / `store.py` | 统一 LLM 客户端(预算)/ SQLite 账本(WAL、续跑、北极星与前提/干预表) |
+| `agent/interviewer.py` | 调查前探讨 + 模式分类(独立小预算,零联网、绝不编造) |
+| `agent/board.py` / `dossier.py` | 调查直播板 / 查账档案 |
+| `doctor.py` | 首跑自检:LLM/搜索/Chromium/存储真实连通性 |
+| `agent/orchestrator.py` | 薄引导层:生命周期、预算、落盘保证、续传、模式解析、种子假设入账本 |
+
+## 许可证
+
+本项目采用 [Apache License 2.0](LICENSE) 开源。
+
+---
+*Gleanix — 路径交给模型,信任交给工程。不要信我们,来查账。*

@@ -202,4 +202,20 @@ class Researcher:
                 evidence = data.get("evidence") or []
                 leads = [str(l).strip() for l in (data.get("leads") or []) if str(l).strip()][:3]
         except ValueError:
-            s
+            self.store.audit(run_id, "WARN", "Final answer was not valid JSON; evidence extraction skipped.", task_id)
+
+        stored = 0
+        for item in evidence:
+            if not isinstance(item, dict):
+                continue
+            claim = (item.get("claim") or "").strip()
+            url = (item.get("source_url") or "").strip()
+            if claim and url.startswith("http"):
+                self.store.add_evidence(run_id, task_id, claim, url, item.get("quote"))
+                stored += 1
+
+        if leads:
+            self.store.audit(run_id, "LEADS", json.dumps(leads, ensure_ascii=False), task_id)
+        self.store.audit(run_id, "TASK_DONE",
+                         f"findings={len(findings)} chars, evidence={stored}, leads={len(leads)}", task_id)
+        return {"findings": findings, "leads": leads}

@@ -22,7 +22,7 @@ import asyncio
 import time
 
 import config
-from agent.llm import LLMClient, TokenBudget
+from agent.llm import LLMClient, TokenBudget, parse_json_loose
 # intake also exposes classify_mode() for the direct-objective path (see below)
 
 _SYSTEM = (
@@ -153,16 +153,38 @@ class Interviewer:
         )
         brief = None
         for _round in range(_MAX_ROUNDS):
+            # Use chat() (not chat_json) so a non-JSON reply doesn't raise: some
+            # models drop the JSON contract mid-conversation (e.g. after the
+            # endpoint rejects response_format and it gets stripped) and answer
+            # in plain prose. That prose is a perfectly usable interview turn, so
+            # we parse defensively and fall back to treating it as the message
+            # rather than aborting the whole run.
             try:
-                data = await self.llm.chat_json(
+                msg = await self.llm.chat(
                     [{"role": "system", "content": _SYSTEM},
                      {"role": "system", "content": date_note}] + history,
-                    temperature=0.4, model=config.LLM_RESEARCH_MODEL,
+                    temperature=0.4, model=config.LLM_RESEARCH_MODEL, json_mode=True,
                 )
+                content = str(msg.get("content") or "").strip()
             except Exception as e:
                 print(f"  [访谈] LLM 调用失败: {e}")
                 return {"objective": seed, "mode": "targeted", "background": "",
                         "constraints": "", "seed_hypotheses": []} if seed.strip() else None
+
+            try:
+                parsed = parse_json_loose(content)
+                if isinstance(parsed, dict):
+                    data = parsed
+                elif isinstance(parsed, list) and len(parsed) == 1 and isinstance(parsed[0], dict):
+                    data = parsed[0]
+                elif isinstance(parsed, list):
+                    data = {"items": parsed}
+                else:
+                    data = {"value": parsed}
+            except Exception:
+                # Model answered in prose, not JSON. Treat the whole reply as an
+                # ongoing (ready=false) interview message so the dialogue flows.
+                data = {"ready": False, "message": content} if content else {}
 
             # chat_json wraps a bare-array reply as {"items":[...]}; salvage the
             # first usable object so the interview doesn't go blank.
@@ -197,4 +219,39 @@ class Interviewer:
                 self._print_brief(brief)
                 answer = (await asyncio.to_thread(input, "👉 确认开跑?(y=开始 / q=退出 / 其他=继续修改): ")).strip()
                 if answer.lower() in ("y", "yes", "go", "开始"):
-         
+                    return brief
+                if answer.lower() in ("q", "quit", "exit", "退出"):
+                    return None
+                history.append({"role": "user", "content": f"[REVISION] 用户对简报的修改意见: {answer}"})
+                continue
+
+            answer = (await asyncio.to_thread(input, "👉 ")).strip()
+            if answer.lower() in ("q", "quit", "exit", "退出"):
+                return None
+            if answer.lower() in ("go", "开始"):
+                history.append({"role": "user", "content":
+                                "[FORCE] 用户要求立即定稿。基于已有信息输出 ready=true 的最终简报,缺口自行标注为待引擎调查。"})
+                continue
+            history.append({"role": "user", "content": answer})
+
+        # Round limit: return the best we have.
+        if brief:
+            return brief
+        print("  [访谈] 轮次用尽,未形成简报。")
+        return {"objective": seed, "mode": "targeted", "background": "", "constraints": "",
+                "seed_hypotheses": []} if seed.strip() else None
+
+    @staticmethod
+    def _print_brief(brief: dict):
+        print("-" * 60)
+        print("【调查简报草案】")
+        print(f"目标: {brief['objective']}")
+        if brief["background"]:
+            print(f"已知背景: {brief['background']}")
+        if brief["constraints"]:
+            print(f"范围与约束: {brief['constraints']}")
+        if brief["seed_hypotheses"]:
+            print("种子假设(引擎将检验、而非证实它们):")
+            for h in brief["seed_hypotheses"]:
+                print(f"  - [{h.get('axis', 'structural')}] {h['statement']}")
+        print("-" * 60)

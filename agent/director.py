@@ -374,7 +374,10 @@ class Director:
                      "behind this. '最新/latest/recent' means relative to THIS date. When a "
                      "source URL or page contradicts your internal sense of what year it is, "
                      "the source wins.")
-        lines.append(f"Token budget: {self.llm.budget.used:,} used / {self.llm.budget.limit:,} total.")
+        if self.llm.budget.unlimited:
+            lines.append(f"Token budget: {self.llm.budget.used:,} used / unlimited (no cap).")
+        else:
+            lines.append(f"Token budget: {self.llm.budget.used:,} used / {self.llm.budget.limit:,} total.")
         active = [h for h in hyps if h["status"] in ("open", "supported", "refuted")]
         if active:
             lines.append("HYPOTHESES (obs=observed from a source, inf=inferred by reasoning):")
@@ -982,4 +985,147 @@ class Director:
                     pending_challenges = None
                     break
                 pending_challenges = challenges
-                prog
+                progress("  [Challenger] Challenges raised — director must respond.", "[!]")
+                history.append({"role": "user", "content": (
+                    "[ADVERSARIAL CHALLENGE] Your deliverable was audited against the evidence "
+                    "ledger. Respond to EACH point: fix the deliverable or rebut with evidence "
+                    "already in the ledger (you may also investigate/calculate briefly). Then "
+                    f"call `deliver` again with the final version.\n\n{challenges}"
+                )})
+                self._save_history(history)
+                deliverable = None
+                max_turns = turn + config.DIRECTOR_EXTRA_TURNS
+                forced = False
+                continue
+            break
+
+        if deliverable is None:
+            if last_delivery:
+                progress("  [Director] Loop ended mid-challenge — shipping the delivered "
+                         "draft with unresolved challenges attached.", "[!]")
+                return self._finish_with_draft(run_id, last_delivery, pending_challenges)
+            progress("  [Director] Loop ended without delivery — assembling emergency deliverable.", "[!]")
+            return self._emergency_deliverable(run_id, objective)
+        return deliverable + self._appendix(run_id)
+
+    @staticmethod
+    def _split_challenges(challenges_text: str) -> list:
+        """Parse the numbered challenge list (challenger.audit() emits
+        '1. ...\\n2. ...') back into (number, text) pairs."""
+        out = []
+        for line in (challenges_text or "").splitlines():
+            m = _CHALLENGE_LINE_RE.match(line.strip())
+            if m:
+                out.append((int(m.group(1)), m.group(2)))
+        return out
+
+    @staticmethod
+    def _paragraph_score(paragraph: str, challenge_text: str) -> int:
+        """How plausibly does this paragraph contain what the challenge indicts?
+        Shared URL is the strongest signal, then a quoted fragment, then a
+        distinctive proper noun (company/ticker), then shared numbers — cheap
+        string containment, no LLM. Numbers are matched space-insensitively
+        (prose writes "1 GW", tables write "1GW" — same fact, different
+        formatting) and proper nouns skip a stoplist of generic source-site
+        words ("Yahoo Finance" appears in dozens of unrelated citations)."""
+        score = 0
+        p_flat = paragraph.replace(" ", "")
+        for u in _URL_RE.findall(challenge_text):
+            if u in paragraph:
+                score += 5
+        for q in _QUOTE_RE.findall(challenge_text):
+            if len(q) >= 6 and q[:40] in paragraph:
+                score += 4
+        words = {w for w in _WORD_RE.findall(challenge_text) if w.lower() not in _WORD_STOP}
+        for w in words:
+            if w in paragraph:
+                score += 2
+        nums = {n.strip() for n in _NUM_RE.findall(challenge_text) if len(n.strip()) >= 3}
+        for n in nums:
+            if n.replace(" ", "") in p_flat:
+                score += 1
+        return score
+
+    def _annotate_unresolved_challenges(self, draft: str, challenges_text: str) -> str:
+        """Zero-cost, deterministic last resort for when the challenge round could
+        NOT be finished (budget or turns exhausted before the Director could fix
+        or rebut). A contested claim must never silently ship as unqualified
+        fact just because we ran out of time to iterate — this locates the
+        paragraph each challenge most plausibly indicts (shared URL/quote/number)
+        and marks it RIGHT THERE: challenges that read as confidently WRONG
+        (fabrication/contradiction/ghost-citation/stale-memory keywords) get an
+        inline RETRACTION notice; everything else gets an inline UNRESOLVED
+        flag. Pure string matching — runs with NO LLM call, so it is available
+        even at absolute zero token budget, which is exactly when this path
+        fires. Conservative: a challenge with no confident paragraph match is
+        left to the appendix list only, never mis-annotated onto the wrong spot."""
+        items = self._split_challenges(challenges_text)
+        if not items:
+            return draft
+        paragraphs = draft.split("\n\n")
+        for num, text in items:
+            best_i, best_score = -1, 0
+            for i, p in enumerate(paragraphs):
+                s = self._paragraph_score(p, text)
+                if s > best_score:
+                    best_i, best_score = i, s
+            if best_i < 0 or best_score < 3:
+                continue  # not confident enough where it applies — leave to the footer only
+            if any(k in text for k in _RETRACT_KEYWORDS):
+                marker = (f"\n\n> ⚠ **[审计 #{num} · 已推翻,勿采信]** 上方内容被审计判定为缺乏依据"
+                         f"/与来源矛盾/疑似凭空断言,未能在预算内修正——原文保留仅供追溯,其结论"
+                         f"不应采信。详见文末《未决质询》#{num}。")
+            else:
+                marker = (f"\n\n> ⚠ **[审计 #{num} · 待核实]** 上方内容在审计中被标记为未解决,"
+                         f"未能在预算内确认或修正——阅读时请按未核实对待。详见文末《未决质询》#{num}。")
+            paragraphs[best_i] = paragraphs[best_i] + marker
+        return "\n\n".join(paragraphs)
+
+    def _finish_with_draft(self, run_id: str, draft: str, challenges: str = None) -> str:
+        """A delivered draft always beats emergency scraps. When the challenge
+        round could not finish, we do NOT just bolt a disconnected list onto an
+        unmodified body — the specific contested paragraphs get inline-flagged
+        (or struck as retracted, for confidently-wrong-sounding challenges)
+        right where they occur, at zero cost. The full list is still attached
+        verbatim below for complete traceability, including any challenge that
+        couldn't be confidently located in the body."""
+        note = ""
+        if challenges:
+            draft = self._annotate_unresolved_challenges(draft, challenges)
+            note = ("\n\n---\n## ⚠ 未决质询(预算/轮次耗尽,Director 未及回应 — 请人工审视)\n"
+                    "正文中标注为 #N 的位置已就地标出/推翻;下表是完整清单,含未能定位到具体"
+                    "段落的项目:\n\n" + challenges)
+        return draft + note + self._appendix(run_id)
+
+    # ---------------- non-negotiable system appendix ----------------
+    def _appendix(self, run_id: str) -> str:
+        stats = self.store.verification_stats(run_id)
+        hyps = self.store.list_hypotheses(run_id)
+        lines = ["\n\n---\n## 系统附录(引擎自动生成,模型不可篡改)"]
+        lines.append("### 证据核验情况\n" + stats_summary_zh(stats))
+        active = [h for h in hyps if h["status"] != "blank"]
+        if active:
+            lines.append("### 假设与推理账本(最终状态；obs=来源直接观察, inf=引擎推理所得)")
+            for h in active:
+                conf = f"{h['confidence']:.2f}" if h["confidence"] is not None else "—"
+                kind = "obs" if (h.get("kind") == "observed") else "inf"
+                lines.append(f"- [#{h['id']}|{h['axis']}|{kind}|{h['status']}|置信度 {conf}] {h['statement']}")
+                if kind == "inf" and (h.get("premises") or "").strip():
+                    lines.append(f"  - 推理依据: {h['premises'].strip()}")
+        blanks = [h for h in hyps if h["status"] == "blank"]
+        lines.append("### 留白待人工")
+        if blanks:
+            for b in blanks:
+                lines.append(f"- {b['statement']}\n  - 受阻原因: {b['rationale'] or '未说明'}")
+        else:
+            lines.append("- 无。所有关键问题均已在预算内解决或在正文中标注。")
+        return "\n".join(lines)
+
+    def _emergency_deliverable(self, run_id: str, objective: str) -> str:
+        """Assembled purely from the ledger when the model cannot deliver."""
+        parts = [f"# [应急交付] 调查未能正常收尾\n\n目标: {objective}\n",
+                 "引擎在模型交付前耗尽预算/轮次。以下为账本中的原始状态,交由人工接手:"]
+        for t in self.store.list_tasks(run_id):
+            parts.append(f"\n### 调查任务 #{t['id']} ({t['status']}): {t['question']}\n"
+                         f"{(t['result'] or '[无结果]')[:2000]}")
+        return "\n".join(parts) + self._appendix(run_id)

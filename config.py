@@ -41,12 +41,19 @@ VISION_MAX_TOKENS = 1500
 LLM_TIMEOUT = 180            # seconds per LLM HTTP call
 LLM_MAX_ATTEMPTS = 5         # retries per LLM call (with backoff)
 LLM_CONCURRENCY = 8          # max simultaneous in-flight LLM calls
+# Structured (json_mode) calls get a generous output cap: reasoning models
+# (MiniMax-M3, DeepSeek-R1, …) burn output tokens on a <think> stream before
+# the JSON, and too small a cap truncates mid-think into unparseable content.
+JSON_MODE_MAX_TOKENS = int(os.environ.get("GLEANIX_JSON_MODE_MAX_TOKENS", 16000))
 
 # ============================================================
 # Cost guardrails
 # ============================================================
 # Hard cap on total tokens per run (prompt + completion, all calls).
-TOKEN_BUDGET = int(os.environ.get("GLEANIX_TOKEN_BUDGET", 1_500_000))
+# 0 (or any value <= 0) means NO CAP: the engine runs until it delivers,
+# never aborting on spend. Set GLEANIX_TOKEN_BUDGET to a positive number to
+# re-impose a ceiling (e.g. 1500000).
+TOKEN_BUDGET = int(os.environ.get("GLEANIX_TOKEN_BUDGET", 0))
 # The director loop may spend up to this fraction of the budget; the rest is
 # reserved so the challenge round and final delivery can always finish.
 LOOP_BUDGET_FRACTION = 0.85
@@ -95,8 +102,27 @@ MCP_SERVERS_FILE = PROJECT_ROOT / "mcp_servers.json"
 MCP_CALL_TIMEOUT = 120       # seconds per MCP tool call
 
 # ============================================================
-# Web search (Brave)
+# Web search — provider chain (primary → fallback)
 # ============================================================
+# web_search tries providers in SEARCH_PROVIDER_ORDER and returns the first
+# with usable results; if the primary errors or comes back empty it falls
+# through to the next. Both are optional/independent — with neither key set,
+# AnySearch still works anonymously (lower rate limits).
+SEARCH_PROVIDER_ORDER = [
+    p.strip().lower()
+    for p in os.environ.get("GLEANIX_SEARCH_ORDER", "anysearch,brave").split(",")
+    if p.strip()
+]
+
+# --- AnySearch (primary): unified real-time search, JSON-RPC 2.0. Anonymous
+# access allowed; a key raises rate limits. Rich snippets (title/URL/body). ---
+ANYSEARCH_API_KEY = os.environ.get("ANYSEARCH_API_KEY", "").strip()
+ANYSEARCH_ENDPOINT = os.environ.get(
+    "ANYSEARCH_ENDPOINT", "https://api.anysearch.com/mcp").strip()
+ANYSEARCH_CLIENT_HEADER = "skill/2.1.0"   # X-Anysearch-Client (access mode + spec ver)
+ANYSEARCH_TIMEOUT = 30
+
+# --- Brave (fallback): free tier ~1 req/s, so calls are serialized. ---
 BRAVE_SEARCH_API_KEY = os.environ.get("BRAVE_SEARCH_API_KEY")
 BRAVE_SEARCH_ENDPOINT = "https://api.search.brave.com/res/v1/web/search"
 BRAVE_SEARCH_DELAY = 1.05    # min seconds between Brave calls (free-tier 1 req/s)

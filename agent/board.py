@@ -154,9 +154,14 @@ async function refresh(){
   const st=document.getElementById('status');
   st.textContent = s.run.status;
   st.className = 'status-chip status-'+s.run.status;
-  const used=s.run.tokens_used||0, lim=s.budget_limit||1;
-  document.getElementById('budgetBar').style.width = Math.min(100, 100*used/lim)+'%';
-  document.getElementById('budgetTxt').textContent = ` — ${used.toLocaleString()} / ${lim.toLocaleString()} tokens`;
+  const used=s.run.tokens_used||0, lim=s.budget_limit||0;
+  if(lim>0){
+    document.getElementById('budgetBar').style.width = Math.min(100, 100*used/lim)+'%';
+    document.getElementById('budgetTxt').textContent = ` — ${used.toLocaleString()} / ${lim.toLocaleString()} tokens`;
+  } else {
+    document.getElementById('budgetBar').style.width = '0%';
+    document.getElementById('budgetTxt').textContent = ` — ${used.toLocaleString()} tokens (无上限)`;
+  }
   // north star — current best answer to the central question
   const ns=document.getElementById('northStarSec');
   const nsMode=(s.run.mode||'targeted');

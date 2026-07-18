@@ -76,11 +76,35 @@ def check_llm(model: str, label: str, required: bool = True):
                fix="检查网络/代理;如走代理需设置 HTTPS_PROXY 环境变量")
 
 
-def check_brave():
+def _probe_anysearch():
+    """Live AnySearch probe (anonymous works; key raises limits). Returns
+    (status, detail, fix)."""
+    headers = {"Content-Type": "application/json",
+               "X-Anysearch-Client": config.ANYSEARCH_CLIENT_HEADER}
+    if config.ANYSEARCH_API_KEY:
+        headers["Authorization"] = f"Bearer {config.ANYSEARCH_API_KEY}"
+    payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": "search",
+                          "arguments": {"query": "gleanix doctor selftest", "max_results": 1}}}
+    try:
+        resp = requests.post(config.ANYSEARCH_ENDPOINT, json=payload,
+                             headers=headers, timeout=config.ANYSEARCH_TIMEOUT)
+    except Exception as e:
+        return WARN, f"{type(e).__name__}: {e}", "检查网络/代理"
+    mode = "带 key" if config.ANYSEARCH_API_KEY else "匿名"
+    if resp.status_code == 200 and "error" not in resp.json():
+        return PASS, f"连通({mode})", ""
+    if resp.status_code in (401, 403):
+        return WARN, f"HTTP {resp.status_code} 鉴权失败", "检查 ANYSEARCH_API_KEY(或留空用匿名)"
+    if resp.status_code == 429:
+        return WARN, "429 限流(配额已满)", "填 ANYSEARCH_API_KEY 提升限额"
+    return WARN, f"HTTP {resp.status_code}: {resp.text[:120]}", ""
+
+
+def _probe_brave():
+    """Live Brave probe. Returns (status, detail, fix) or None if no key set."""
     if not config.BRAVE_SEARCH_API_KEY:
-        report(FAIL, "Brave 搜索", "BRAVE_SEARCH_API_KEY 未设置",
-               fix="到 https://api.search.brave.com 申请 key,填入 .env")
-        return
+        return None
     try:
         resp = requests.get(
             config.BRAVE_SEARCH_ENDPOINT,
@@ -88,17 +112,44 @@ def check_brave():
                      "X-Subscription-Token": config.BRAVE_SEARCH_API_KEY},
             params={"q": "gleanix doctor selftest", "count": 1}, timeout=15,
         )
-        if resp.status_code == 200:
-            report(PASS, "Brave 搜索连通")
-        elif resp.status_code in (401, 403):
-            report(FAIL, "Brave 搜索", f"HTTP {resp.status_code} 鉴权失败",
-                   fix="检查 BRAVE_SEARCH_API_KEY 是否有效")
-        elif resp.status_code == 429:
-            report(WARN, "Brave 搜索", "429 限流(key 有效,当前配额已满)")
-        else:
-            report(FAIL, "Brave 搜索", f"HTTP {resp.status_code}: {resp.text[:120]}")
     except Exception as e:
-        report(FAIL, "Brave 搜索", f"{type(e).__name__}: {e}", fix="检查网络/代理")
+        return WARN, f"{type(e).__name__}: {e}", "检查网络/代理"
+    if resp.status_code == 200:
+        return PASS, "连通", ""
+    if resp.status_code in (401, 403):
+        return WARN, f"HTTP {resp.status_code} 鉴权失败", "检查 BRAVE_SEARCH_API_KEY"
+    if resp.status_code == 429:
+        return WARN, "429 限流(key 有效,配额已满)", ""
+    return WARN, f"HTTP {resp.status_code}: {resp.text[:120]}", ""
+
+
+def check_search():
+    """Search is a provider chain (AnySearch primary → Brave fallback). It only FAILS if NO
+    provider is reachable — any one working means search works. AnySearch is
+    anonymous-capable, so search normally works with zero search keys."""
+    order = getattr(config, "SEARCH_PROVIDER_ORDER", ["anysearch", "brave"])
+    probes = {"anysearch": _probe_anysearch, "brave": _probe_brave}
+    any_pass = False
+    reported = False
+    for name in order:
+        probe = probes.get(name)
+        if not probe:
+            continue
+        res = probe()
+        if res is None:  # provider not configured (e.g. no Brave key) — skip quietly
+            continue
+        status, detail, fix = res
+        report(status, f"搜索源 {name}", detail, fix)
+        reported = True
+        if status == PASS:
+            any_pass = True
+    if not any_pass:
+        if not reported:
+            report(FAIL, "搜索源", "没有可用的搜索 provider",
+                   fix="AnySearch 匿名即可用(检查网络),或填 ANYSEARCH_API_KEY / BRAVE_SEARCH_API_KEY")
+        else:
+            report(FAIL, "搜索源", "配置的 provider 均不可用 — 见上方各项",
+                   fix="修复其中任一即可(AnySearch 匿名可用)")
 
 
 def check_chromium():
@@ -160,6 +211,79 @@ def check_storage():
         report(FAIL, "workspaces 目录", str(e))
 
 
+def check_model_capabilities():
+    """Cross-model contract probe: the engine drives ANY OpenAI-compatible
+    endpoint (config.LLM_API_BASE), but the Director loop has hard requirements.
+    Verify the CONFIGURED model actually meets them with real calls, so swapping
+    models surfaces gaps here instead of mid-investigation.
+
+      - TOOL CALLING (REQUIRED): the loop is driven by tool_calls. No support = FAIL.
+      - JSON output (recommended): structured calls; the parser is defensive, so
+        a miss is a WARN, not a FAIL.
+      - usage reporting (recommended): budget guardrails use it; llm.py estimates
+        when absent, so a miss is a WARN.
+    """
+    if not config.LLM_API_KEY:
+        report(WARN, "模型能力探测", "LLM_API_KEY 未设置,跳过")
+        return
+    model = config.LLM_MODEL
+    url = f"{config.LLM_API_BASE.rstrip('/')}/chat/completions"
+    hdr = {"Authorization": f"Bearer {config.LLM_API_KEY}", "Content-Type": "application/json"}
+
+    # --- 1) tool calling (REQUIRED) ---
+    tool = [{"type": "function", "function": {
+        "name": "record", "description": "record a number",
+        "parameters": {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]}}}]
+    try:
+        r = requests.post(url, headers=hdr, timeout=45, json={
+            "model": model, "temperature": 0,
+            "messages": [{"role": "user", "content": "Call the record tool with n=7. Use the tool, do not answer in text."}],
+            "tools": tool})
+        ok = False
+        usage_present = False
+        if r.status_code == 200:
+            d = r.json()
+            usage_present = bool((d.get("usage") or {}).get("total_tokens"))
+            msg = (d.get("choices") or [{}])[0].get("message", {})
+            ok = bool(msg.get("tool_calls"))
+        if ok:
+            report(PASS, "工具调用 (tool_calls) — 引擎循环的硬性要求", model)
+        elif r.status_code == 200:
+            report(FAIL, "工具调用 (tool_calls)", f"模型 {model} 未返回 tool_calls",
+                   fix="Director 循环依赖工具调用。改用支持 OpenAI function-calling 的模型(见 README「模型契约」)")
+        else:
+            report(FAIL, "工具调用 (tool_calls)", f"HTTP {r.status_code}: {r.text[:120]}",
+                   fix="确认该端点支持 tools 参数;或更换模型")
+    except Exception as e:
+        report(FAIL, "工具调用 (tool_calls)", f"{type(e).__name__}: {e}")
+        usage_present = False
+
+    # --- 2) JSON mode (recommended) ---
+    try:
+        r = requests.post(url, headers=hdr, timeout=45, json={
+            "model": model, "temperature": 0,
+            "messages": [{"role": "user", "content": 'Reply with ONLY this JSON: {"ok": true}'}],
+            "response_format": {"type": "json_object"}})
+        if r.status_code == 200:
+            report(PASS, "JSON 模式 (response_format)", "端点接受 response_format")
+            if not (r.json().get("usage") or {}).get("total_tokens"):
+                usage_present = usage_present  # unchanged; usage judged below
+        elif r.status_code == 400 and "response_format" in r.text.lower():
+            report(WARN, "JSON 模式 (response_format)", "端点拒绝该参数",
+                   fix="无需处理:llm.py 会自动去掉该参数重试,解析器可容错解析纯文本 JSON")
+        else:
+            report(WARN, "JSON 模式 (response_format)", f"HTTP {r.status_code}(非阻断)")
+    except Exception as e:
+        report(WARN, "JSON 模式 (response_format)", f"{type(e).__name__}: {e}(非阻断)")
+
+    # --- 3) usage reporting (recommended) ---
+    if usage_present:
+        report(PASS, "用量上报 (usage.total_tokens)", "预算护栏使用真实用量")
+    else:
+        report(WARN, "用量上报 (usage.total_tokens)", "该端点未返回 usage",
+               fix="无需处理:llm.py 会用字符估算推进预算,护栏仍然生效(仅精度下降)")
+
+
 def main():
     print("=" * 60)
     print("  Gleanix Doctor — 首跑自检")
@@ -170,8 +294,10 @@ def main():
     check_llm(config.LLM_MODEL, "主模型", required=True)
     check_llm(config.LLM_RESEARCH_MODEL, "研究模型", required=True)
     check_llm(config.VISION_MODEL, "视觉模型", required=False)
+    print("\n-- 模型能力契约(跨模型通用性,会产生极小费用)--")
+    check_model_capabilities()
     print("\n-- 搜索与浏览器 --")
-    check_brave()
+    check_search()
     check_chromium()
     print("\n-- 依赖与存储 --")
     check_optional_deps()
